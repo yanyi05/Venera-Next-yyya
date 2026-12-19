@@ -1,4 +1,5 @@
 import 'reader_image_tools.dart';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:venera_next/components/loading.dart';
 import 'images.dart';
@@ -12,6 +13,7 @@ import 'package:venera_next/foundation/appdata.dart';
 import 'package:venera_next/foundation/comic_type.dart';
 import 'package:venera_next/foundation/tv_reader_policy.dart';
 import 'image_read.dart';
+import 'preparation_frame.dart';
 
 import 'gallery_view.dart';
 import 'gallery_data.dart';
@@ -82,16 +84,23 @@ class ReaderImagesHost extends StatelessWidget {
         }
         reader.updateShell();
       },
+      loadingBuilder: (context) => ReaderPreparationFrame(
+        title: reader.widget.name,
+        onBack: () => unawaited(reader.requestExit()),
+      ),
       errorBuilder: (context, error, retry) => GestureDetector(
         onTap: () {
           if (current() && shell.mounted && chapters.canInteract()) {
             shell.openOrClose();
           }
         },
-        child: SizedBox.expand(
+        child: ReaderPreparationFrame(
+          title: reader.widget.name,
+          onBack: () => unawaited(reader.requestExit()),
           child: NetworkError(
-            message: error,
+            message: error.tl,
             retry: retry,
+            withAppbar: false,
             action: reader.type == ComicType.local
                 ? null
                 : SourceVerificationButton(
@@ -225,6 +234,7 @@ class ReaderImagesHost extends StatelessWidget {
           scrollSpeed: preferences.readerScrollSpeed,
           limitImageWidth: preferences.limitImageWidth == true,
           sideMargin: preferences.readerSideMargin,
+          showChapterDividers: preferences.showChapterDividers,
           showImageDimensions: preferences.showImageDimensions,
           doubleTapCollect:
               appdata.settings.globalReaderSettings.quickCollectImage ==
@@ -266,7 +276,7 @@ class ReaderImagesHost extends StatelessWidget {
         ),
         onNavigationError: (chapter, error, stack) {
           Log.error('Reader', 'Failed to load chapter $chapter: $error', stack);
-          if (canAct()) context.showMessage(message: error.toString());
+          if (canAct()) context.showMessage(message: error.toString().tl);
         },
         readerSize: () => reader.size,
         readImage: readReaderImageBytes,

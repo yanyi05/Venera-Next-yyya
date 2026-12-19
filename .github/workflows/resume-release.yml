@@ -1,0 +1,175 @@
+name: 复用原包完成发布
+run-name: 复用原构建 ${{ inputs.source_run }} 完成发布
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: 原标签完整构建的运行号，仅发布阶段失败时使用
+        required: true
+        type: string
+
+concurrency:
+  group: resume-release-${{ inputs.source_run }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  source:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      source_commit: ${{ steps.source.outputs.source_commit }}
+      tag: ${{ steps.source.outputs.tag }}
+      bundled_harmonyos: ${{ steps.source.outputs.bundled_harmonyos }}
+      verification: ${{ steps.source.outputs.verification }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_RUN: ${{ inputs.source_run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 按原提交政策核实原运行与必需门禁
+        id: source
+        run: python3 .github/scripts/resume_release.py source --run "$SOURCE_RUN" --github-output "$GITHUB_OUTPUT"
+
+  Security:
+    needs: source
+    uses: ./.github/workflows/dependency_review.yml
+    with:
+      source_ref: ${{ needs.source.outputs.source_commit }}
+    permissions:
+      contents: read
+
+  resume:
+    needs: [source, Security]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency:
+      group: release-${{ github.repository }}-refs/tags/${{ needs.source.outputs.tag }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_RUN: ${{ inputs.source_run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: tooling
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 验证发布修复工具与文件名冲突保护
+        working-directory: tooling
+        run: |
+          python3 -m unittest discover -s .github/scripts/tests -p test_resume_release.py -v
+          python3 -m unittest discover -s .github/scripts/tests -p test_harmonyos_release.py -v
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.source_commit }}
+          path: original-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 从准确原标签生成发布说明
+        working-directory: original-source
+        env:
+          SOURCE_TAG: ${{ needs.source.outputs.tag }}
+        run: python3 .github/scripts/validate_release.py --tag "$SOURCE_TAG" --write-notes ../release_notes.md
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '{macos_build,ios_build,windows_build,deb_build,arch_build,deb_arm64_build,apk-*,tv-apk-*,android-*-manifest,linux_extra_*,harmonyos-release,release-verification}'
+          path: original-artifacts
+          run-id: ${{ inputs.source_run }}
+          github-token: ${{ github.token }}
+      - name: 收集原构建安装包与 Android 清单
+        env:
+          BUNDLED_HARMONYOS: ${{ needs.source.outputs.bundled_harmonyos }}
+          VERIFICATION: ${{ needs.source.outputs.verification }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, sys
+          sys.path.insert(0, 'tooling/.github/scripts')
+          from resume_release import collect_artifacts
+          collect_artifacts(Path('original-artifacts'), Path('outputs'),
+                            bundled_harmonyos=os.environ['BUNDLED_HARMONYOS'] == 'true',
+                            verification=os.environ['VERIFICATION'] == 'true')
+          PY
+      - uses: actions/download-artifact@v8
+        with:
+          name: rust-dependency-audit
+          path: fresh-security
+      - name: 核验并复用全部原包，公开后复核
+        run: |
+          shopt -s nullglob
+          files=(outputs/harmonyos/* outputs/*.ipa outputs/*.dmg outputs/*.apk outputs/android-*-manifest.json outputs/*.zip outputs/*.exe outputs/*.deb outputs/*.rpm outputs/*.zst outputs/*.AppImage outputs/release-verification.json)
+          if [[ ! -f outputs/release-verification.json ]]; then
+            files=(outputs/harmonyos/* outputs/*.ipa outputs/*.dmg outputs/*.apk outputs/android-*-manifest.json outputs/*.zip outputs/*.exe outputs/*.deb outputs/*.rpm outputs/*.zst outputs/*.AppImage)
+          fi
+          python3 tooling/.github/scripts/resume_release.py publish --run "$SOURCE_RUN" \
+            --source-root original-source --artifacts outputs/harmonyos \
+            --notes-file release_notes.md --release-files "${files[@]}" --receipt release-recovery.json \
+            --security-report fresh-security/security-report.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-recovery-receipt
+          path: release-recovery.json
+          if-no-files-found: error
+          retention-days: 30
+
+  Channels:
+    needs: [source, resume]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/release-channels
+        with:
+          tag: ${{ needs.source.outputs.tag }}
+
+  Summary:
+    needs: [source, Security, resume, Channels]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: 报告原包恢复与渠道同步结果
+        env:
+          GATES: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          gates = json.loads(os.environ['GATES'])
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as output:
+              output.write('## 恢复发布结果\n\n| 检查 | 结果 |\n| --- | --- |\n')
+              for name, value in gates.items():
+                  output.write(f"| {name} | {value['result']} |\n")
+          PY
+      - name: 读取本次渠道同步报告
+        if: needs.Channels.result != 'skipped'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: release-channel-report
+          path: channel-report
+      - name: 在发布收尾中列出渠道状态与入口
+        if: always() && needs.Channels.result != 'skipped'
+        run: |
+          if [[ -f channel-report/release-channel-report.md ]]; then
+            cat channel-report/release-channel-report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '\n渠道同步报告生成失败，请查看 Channels 任务。\n' >> "$GITHUB_STEP_SUMMARY"
+          fi

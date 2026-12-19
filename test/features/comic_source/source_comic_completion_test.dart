@@ -1,10 +1,11 @@
-import 'dart:ffi';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
 import 'package:venera_next/features/comic_source/models.dart';
 import 'package:venera_next/features/comic_source/source_comic_parser.dart';
+import 'package:venera_next/features/comic_source/comic_metadata.dart';
 import 'package:venera_next/features/comic_source/source_parser_context.dart';
 import 'package:venera_next/foundation/app.dart';
 import 'package:venera_next/foundation/js_engine.dart';
@@ -12,26 +13,13 @@ import 'package:venera_next/foundation/log.dart';
 import 'package:venera_next/foundation/res.dart';
 import 'package:venera_next/network/request_scope.dart';
 
+import '../../support/quickjs_test_environment.dart';
+
 const _key = 'comic_completion_test';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  var nativeAvailable = true;
-  try {
-    if (Platform.isWindows) {
-      final path = Directory('build/windows/x64/runner/Release').absolute.path;
-      DynamicLibrary.open('$path/flutter_windows.dll');
-      DynamicLibrary.open('$path/flutter_qjs_plugin.dll');
-    } else {
-      DynamicLibrary.open(
-        Platform.isLinux
-            ? 'libflutter_qjs_plugin.so'
-            : 'flutter_qjs.framework/flutter_qjs',
-      );
-    }
-  } catch (_) {
-    nativeAvailable = false;
-  }
+  final nativeAvailable = quickJsTestAvailable();
 
   group(
     'owned comic details',
@@ -49,6 +37,7 @@ void main() {
         callbacks = JsCallbackScope();
       });
       tearDown(() {
+        configureComicMetadataPublication();
         expect(engine.debugOwnedReferenceCount, 0);
         callbacks.dispose();
         engine.dispose();
@@ -69,6 +58,46 @@ void main() {
           ),
         );
       }
+
+      test(
+        'cover publication captures identity before reading and runs after native results are released',
+        () async {
+          final events = <String>[];
+          configureComicMetadataPublication((source, id) {
+            events.add('capture:$source:$id');
+            return (cover) async {
+              expect(engine.debugOwnedReferenceCount, 0);
+              events.add('publish:$cover');
+            };
+          });
+          install(
+            'return {title: "Book", cover: "https://fixture.invalid/new.png", tags: {}, extra: () => 42};',
+          );
+          final result = await parser.parseLoadComicFunc()!('original-id');
+          expect(result.error, false);
+          expect(events, [
+            'capture:$_key:original-id',
+            'publish:https://fixture.invalid/new.png',
+          ]);
+        },
+      );
+
+      test(
+        'a local cover publication failure preserves the successful source result',
+        () async {
+          configureComicMetadataPublication(
+            (_, _) =>
+                (_) async => throw StateError('local persistence failed'),
+          );
+          install(
+            'return {title: "Available", cover: "https://fixture.invalid/new.png", tags: {}};',
+          );
+          final result = await parser.parseLoadComicFunc()!('book');
+          expect(result.error, false);
+          expect(result.data.title, 'Available');
+          expect(engine.debugOwnedReferenceCount, 0);
+        },
+      );
 
       test(
         'models detach nested collections before unused JS references are released',
@@ -95,6 +124,54 @@ void main() {
           expect(details.thumbnails, ['thumb']);
           expect(details.recommend!.single.tags, ['rec']);
           expect(details.comments!.single.content, 'Text');
+        },
+      );
+
+      test(
+        'source arrays keep numeric chapter IDs in source order through JS and JSON round trips',
+        () async {
+          install('''
+          const extra = () => 42;
+          return new ComicDetails({title: "Ordered", cover: "cover", tags: {},
+            chapters: [
+              {id: "20", title: "First", extra},
+              {id: "3", title: "Second", extra},
+              {id: "1", title: "Third", extra}
+            ], comments: [new Comment({userName: "Reader", content: [
+              {type: "text", text: "Literal <b>text</b>", extra}
+            ]})]});
+        ''');
+          final result = await parser.parseLoadComicFunc()!('book');
+          expect(result.error, false);
+          final chapters = result.data.chapters!;
+          expect(chapters.ids, ['20', '3', '1']);
+          expect(chapters.titles, ['First', 'Second', 'Third']);
+          expect(result.data.comments!.single.body.isStructured, true);
+          expect(result.data.comments!.single.content, 'Literal <b>text</b>');
+          final serialized = jsonEncode(chapters.toJson());
+          expect(
+            engine.runCode(
+              'JSON.parse(${jsonEncode(serialized)}).map(chapter => chapter.id)',
+            ),
+            ['20', '3', '1'],
+          );
+          expect(engine.debugOwnedReferenceCount, 0);
+        },
+      );
+
+      test(
+        'malformed ordered chapters release nested unused native references',
+        () async {
+          install('''
+          const extra = () => 42;
+          return {title: "Invalid", cover: "cover", tags: {},
+            chapters: [{id: "one", title: "One", extra},
+              {id: "one", title: "Duplicate", extra}], unused: [extra]};
+        ''');
+          final result = await parser.parseLoadComicFunc()!('book');
+          expect(result.error, true);
+          expect(result.failure, isNotNull);
+          expect(engine.debugOwnedReferenceCount, 0);
         },
       );
 

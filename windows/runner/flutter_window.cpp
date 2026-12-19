@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <iostream>
 #include <variant>
+#include <filesystem>
+#include <shellapi.h>
 #include <winhttp.h>
 #include <Windows.h>
 #include <winbase.h>
@@ -45,6 +47,20 @@ char* getProxy() {
     }
 }
 
+std::optional<std::wstring> UpdatePathFromUtf8(const std::string& value) {
+  if (value.empty() || value.size() > 32767 ||
+      value.find('\0') != std::string::npos ||
+      value.find('"') != std::string::npos) return std::nullopt;
+  const auto length = static_cast<int>(value.size());
+  const auto size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                       value.data(), length, nullptr, 0);
+  if (size <= 0) return std::nullopt;
+  std::wstring wide(size, L'\0');
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(), length,
+                        wide.data(), size) != size) return std::nullopt;
+  return wide;
+}
+
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project), heartbeat_monitor_([] {
         std::cerr << "The UI thread is dead. Terminate the application.";
@@ -62,7 +78,7 @@ bool FlutterWindow::OnCreate() {
 
   // The size here must match the window dimensions to avoid unnecessary surface
   // creation / destruction in the startup path.
-  LogWindowsStartup("Creating Flutter engine and view");
+  LogWindowsStartupStage("Creating Flutter engine and view");
   flutter_controller_ = std::make_unique<flutter::FlutterViewController>(
       frame.right - frame.left, frame.bottom - frame.top, project_);
   // Ensure that basic setup of the controller was successful.
@@ -74,9 +90,9 @@ bool FlutterWindow::OnCreate() {
     LogWindowsStartup("Flutter view initialization failed");
     return false;
   }
-  LogWindowsStartup("Registering native plugins");
+  LogWindowsStartupStage("Registering native plugins");
   RegisterPlugins(flutter_controller_->engine());
-  LogWindowsStartup("Native plugins registered");
+  LogWindowsStartupStage("Native plugins registered");
   window_hotkey_.SetWindow(GetHandle());
   RegisterWindowHotkeyChannel(flutter_controller_->engine()->messenger(),
                               window_hotkey_);
@@ -97,6 +113,56 @@ bool FlutterWindow::OnCreate() {
           result->Success(flutter::EncodableValue("No Proxy"));
         delete(res);
         return;
+      }
+      else if (call.method_name() == "openUpdateInstaller") {
+          const auto* arguments = call.arguments();
+          const auto* map = arguments ? std::get_if<flutter::EncodableMap>(arguments) : nullptr;
+          if (!map) {
+              result->Error("invalid_package", "Expected an update installer path");
+              return;
+          }
+          const auto entry = map->find(flutter::EncodableValue("path"));
+          const auto* path = entry == map->end() ? nullptr : std::get_if<std::string>(&entry->second);
+          const auto wide = path ? UpdatePathFromUtf8(*path) : std::nullopt;
+          if (!wide || !std::filesystem::path(*wide).is_absolute()) {
+              result->Error("invalid_package", "Invalid update installer path");
+              return;
+          }
+          const auto name = std::filesystem::path(*wide).filename().wstring();
+          const std::wstring suffix = L"-installer.exe";
+          const auto attributes = GetFileAttributesW(wide->c_str());
+          if (name.rfind(L"VeneraNext-", 0) != 0 || name.size() < suffix.size() ||
+              name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0 ||
+              attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+              result->Error("invalid_package", "The update installer does not exist");
+              return;
+          }
+          std::wstring module(32768, L'\0');
+          const auto module_length = GetModuleFileNameW(nullptr, module.data(),
+                                                       static_cast<DWORD>(module.size()));
+          if (module_length == 0 || module_length >= module.size()) {
+              result->Error("installer_unavailable", "Could not locate the current installation");
+              return;
+          }
+          module.resize(module_length);
+          const auto directory = std::filesystem::path(module).parent_path().wstring();
+          const auto parameters = L"/DIR=\"" + directory + L"\" /CLOSEAPPLICATIONS";
+          SHELLEXECUTEINFOW execute{};
+          execute.cbSize = sizeof(execute);
+          execute.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+          execute.hwnd = GetHandle();
+          execute.lpVerb = L"open";
+          execute.lpFile = wide->c_str();
+          execute.lpParameters = parameters.c_str();
+          execute.nShow = SW_SHOWNORMAL;
+          if (!ShellExecuteExW(&execute)) {
+              result->Error("installer_unavailable", "Could not open the update installer",
+                            flutter::EncodableValue(static_cast<std::int64_t>(GetLastError())));
+              return;
+          }
+          if (execute.hProcess) CloseHandle(execute.hProcess);
+          result->Success();
+          return;
       }
       else if (call.method_name() == "startHeartbeat") {
 #ifdef NDEBUG
@@ -196,7 +262,7 @@ bool FlutterWindow::OnCreate() {
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    LogWindowsStartup("First Flutter frame rendered");
+    LogWindowsStartupStage("First Flutter frame rendered");
     // this->Show();
   });
 

@@ -252,7 +252,14 @@ void main() {
         final select = find.descendant(of: tile, matching: find.byType(Select));
         await tester.tap(select.evaluate().isEmpty ? tile : select);
         await tester.pumpAndSettle();
-        for (final label in ['System', '简体中文', '繁體中文', 'English']) {
+        for (final label in [
+          'System',
+          '简体中文',
+          '繁體中文',
+          'English',
+          'Deutsch',
+          '日本語',
+        ]) {
           expect(
             find.widgetWithText(PopupMenuItem<String>, label),
             findsOneWidget,
@@ -280,11 +287,11 @@ void main() {
   testWidgets('about startup toggle repairs only its invalid stored flag', (
     tester,
   ) async {
-    appdata.settings['checkUpdateOnStart'] = 'true';
+    appdata.settings['notifyUpdateOnStart'] = 'false';
     await open(tester, const AboutSettings());
     final field = find.widgetWithText(
       SwitchSetting,
-      'Check for updates on startup',
+      'Notify about updates on startup',
     );
     await tester.scrollUntilVisible(
       field,
@@ -293,15 +300,15 @@ void main() {
     );
     await tester.pumpAndSettle();
     final toggle = find.descendant(of: field, matching: find.byType(Switch));
-    expect(tester.widget<Switch>(toggle).value, isFalse);
-    expect(appdata.settings['checkUpdateOnStart'], 'true');
-    tester.widget<Switch>(toggle).onChanged!(true);
+    expect(tester.widget<Switch>(toggle).value, isTrue);
+    expect(appdata.settings['notifyUpdateOnStart'], 'false');
+    tester.widget<Switch>(toggle).onChanged!(false);
     await _flush(tester, appdata.saveData(false));
     expect(
       jsonDecode(
         File('${root.path}/appdata.json').readAsStringSync(),
-      )['settings']['checkUpdateOnStart'],
-      isTrue,
+      )['settings']['notifyUpdateOnStart'],
+      isFalse,
     );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

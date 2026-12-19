@@ -23,14 +23,14 @@ GitHub Release 发布后，新的 winget manifest 仍需经过 `microsoft/winget
 
 ## 生成 winget manifest
 
-正式版 tag 发布时，主发布工作流会生成 `winget_manifest` 工件。也可以手动运行 `准备 Winget Manifest` 工作流，输入已存在的稳定版 tag。
+正式版 tag 发布时，主发布工作流生成 `winget_manifest` 工件。正常发布和恢复发布在公开安装包复核后，通过统一渠道流程自动向 `microsoft/winget-pkgs` 提交清单。也可以手动运行 `准备 Winget Manifest` 工作流，输入已公开的稳定版 tag。
 
 手动工作流默认只生成 manifest 工件。如果需要同时向 `microsoft/winget-pkgs` 创建 PR：
 
 1. 在仓库 secrets 中配置 `WINGET_PKGS_TOKEN`，令牌需要能够 fork 仓库并向 `microsoft/winget-pkgs` 创建 PR。
 2. 运行 `准备 Winget Manifest` 工作流时启用 `submit_pr`。
 
-该工作流会使用 `.github/scripts/submit_winget_manifest_pr.py` 直接通过 GitHub API 更新 `CyrilPeng/winget-pkgs` fork 中的 manifest 分支并创建 PR，避免 clone 完整的 `winget-pkgs` 大仓库。
+该工作流使用 `.github/scripts/submit_winget_manifest_pr.py`，直接通过 GitHub API 创建或复用对应版本的 PR。已有 PR 保留人工修整，上游已合并的版本返回其目录。新清单绑定正式 Release 的安装器、文件大小、官方 SHA-256 和发布日期，包含当前用户与全机两种安装范围。
 
 本地生成命令：
 
@@ -51,7 +51,7 @@ build/winget/manifests/c/CyrilPeng/VeneraNext/<version>/
 
 ## 提交到 winget-pkgs
 
-包已经完成首次接入。后续正式版更新应为新版本目录创建 PR；已配置 `WINGET_PKGS_TOKEN` 时，可以直接用 `准备 Winget Manifest` 工作流的 `submit_pr` 选项完成。
+包已经完成首次接入。后续正式版更新由统一渠道流程提交新版本目录，使用已配置的 `WINGET_PKGS_TOKEN`。渠道故障时用 `发布后渠道同步` 按原标签补跑，操作见[发布流程](../development/release_readiness.md#发布后渠道同步)。单独的 `准备 Winget Manifest` 工作流保留 `submit_pr` 选项。
 
 后续已有包条目后，可以使用 WingetCreate 更新：
 
@@ -79,6 +79,10 @@ Windows 安装器在静默安装或升级时不会自动启动应用，交互安
 ```
 
 日志记录 UTC 时间、进程 ID、启动阶段和适用的 Windows 错误码，不记录漫画内容、账号或命令行参数。单个日志上限为 128 KiB，轮转后最多保留一份 `windows-startup.previous.log`。日志目录不可写或文件被占用时，不会阻止应用启动。加载程序在进入应用入口前因缺少 DLL 等原因失败时，可能还来不及生成该日志，需要结合 Windows 错误提示检查。
+
+启动阶段进一步区分 COM、Flutter 工程与参数准备、窗口实例、窗口类、显示器与 DPI、原生窗口、Flutter 引擎和插件注册。日志还记录应用版本、进程／系统架构、Windows 内部版本及 SSE 指令支持，用于定位特定设备上的兼容故障；这些字段不包含设备标识。
+
+主线程原生异常逃出入口时，会尽力写入同目录的 `windows-startup-crash.log`，记录最后阶段、异常代码、故障模块文件名和模块内偏移，不写绝对模块路径。该日志同样限制为 128 KiB，最多保留一份 `windows-startup-crash.previous.log`。记录使用提前准备的文件句柄，不会把异常转换成成功或阻止 Windows 错误报告；被其他代码处理的异常、系统强制终止和入口前的故障仍需结合事件查看器。无法启动时，保留数据，提供本次失败时间附近的启动及异常日志；没有异常日志时提供 Application Error／Windows Error Reporting 的故障模块与代码。
 
 `Validation-Executable-Error` 表示安装后的运行检查需要进一步核实，不等同于安装失败。应先检查 Winget 验证日志中的安装结果、退出码和启动日志，不要将真实失败码加入 `InstallerSuccessCodes` 来绕过验证。
 

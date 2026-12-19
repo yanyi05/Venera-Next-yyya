@@ -4,7 +4,7 @@ Default Chinese version: [dependencies.zh.md](dependencies.zh.md)
 
 This document records governance rules for VeneraNext's Git dependencies and repository-local source packages. `pubspec.lock` is part of reproducible builds, but it does not replace documenting dependency provenance and maintenance responsibility.
 
-See the [2026-11-07 audit and proposal](official_dependency_plan_20261107.zh.md) for the pre-migration snapshot, and the [implementation record](official_dependency_implementation_20261107.zh.md) for current sources, rejected candidates and validation evidence.
+See the [current dependency decisions](dependency_audit.en.md) for exceptions, rejected candidates and validation requirements. The inventory and package provenance/patch manifests retain exact inputs.
 
 ## Rules
 
@@ -19,6 +19,8 @@ See the [dependency audit](dependency_audit.en.md) for ownership and replacement
 - Tools installed with `dart pub global activate` in release workflows must use the same pinned commit.
 - Review upstream changes, security advisories, licenses, platform builds, and relevant tests when upgrading.
 - Publishing a fork to pub.dev does not replace security maintenance; a diff audit and upstream synchronization plan are still required.
+
+Standalone Android JVM regressions use the [official JetBrains Kotlin compilers](https://github.com/JetBrains/kotlin/releases), licensed under Apache-2.0. The application profile pins 2.1.0 with archive SHA-256 `b6698d5728ad8f9edcdd01617d638073191d8a03139cc538a391b4e3759ad297`; the share package profile pins 2.2.0 with SHA-256 `1adb6f1a5845ba0aa5a59e412e44c8e405236b957de1a9683619f1dca3b16932`. The runner checks production Gradle declarations, archive hashes, actual compiler versions and Java 17. The application compilation includes share primitives, and the original share `main()` also runs with the package's own compiler. Tools remain in ignored `build/test-tools/`; no application or test-framework dependency is added. Version updates must keep production declarations, profiles and provenance checks in sync. Host results do not establish device acceptance.
 
 ## Current Git Dependencies
 

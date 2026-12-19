@@ -2,17 +2,18 @@ import 'dart:async';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:venera_next/components/file_save_task.dart';
+import 'image_save.dart';
 import 'package:venera_next/components/menu.dart';
 import 'package:venera_next/foundation/app.dart';
 import 'package:venera_next/foundation/context.dart';
-import 'package:venera_next/foundation/file_type.dart';
 import 'package:venera_next/foundation/image_work.dart';
 import 'package:venera_next/foundation/translations.dart';
 import 'clipboard_image.dart';
 import 'gesture_port.dart';
 import 'gesture_request.dart';
 import 'image_action.dart';
+import 'image_export.dart';
+import 'image_read.dart';
 import 'reader_tap_scope.dart';
 
 class ReaderGestureDetector extends StatefulWidget {
@@ -23,6 +24,7 @@ class ReaderGestureDetector extends StatefulWidget {
     required this.createRequest,
     required this.onPortChanged,
     required this.isMenuOpen,
+    required this.isMenuLocked,
     required this.toggleMenu,
     required this.openSettings,
     required this.openChapters,
@@ -33,6 +35,7 @@ class ReaderGestureDetector extends StatefulWidget {
   final ReaderGestureRequest? Function() createRequest;
   final void Function(ReaderGesturePort port, bool attached) onPortChanged;
   final bool Function() isMenuOpen;
+  final bool Function() isMenuLocked;
   final VoidCallback toggleMenu, openSettings, openChapters;
   final Widget child;
   @override
@@ -194,6 +197,13 @@ class ReaderGestureDetectorState extends State<ReaderGestureDetector>
     _tapTimer?.cancel();
     _tapTimer = null;
     _pendingTap = null;
+  }
+
+  @override
+  void cancelMenuRequests() {
+    cancelPendingTap();
+    _tapTarget = null;
+    _contextMenus.close();
   }
 
   @override
@@ -416,14 +426,15 @@ class ReaderGestureDetectorState extends State<ReaderGestureDetector>
   }
 
   void _tap(ReaderGestureRequest request, Offset global, Offset local) {
-    if (!_accepts(request) || request.viewport == null) return;
-    if (request.viewport!.handleOnTap(global) || !_accepts(request)) return;
+    if (!_accepts(request)) return;
+    final viewport = request.viewport;
+    if (viewport?.handleOnTap(global) == true || !_accepts(request)) return;
     if (widget.isMenuOpen()) {
       widget.toggleMenu();
       return;
     }
     if (request.onCommentsPage) return;
-    if (request.preferences.enableTapToTurnPages) {
+    if (viewport != null && request.preferences.enableTapToTurnPages) {
       final size = (context.findRenderObject()! as RenderBox).size;
       final coordinate = request.vertical ? local.dy : local.dx;
       final extent = request.vertical ? size.height : size.width;
@@ -435,13 +446,20 @@ class ReaderGestureDetectorState extends State<ReaderGestureDetector>
         return;
       }
     }
-    widget.toggleMenu();
+    if (!widget.isMenuLocked()) widget.toggleMenu();
   }
 
   void _showMenu(ReaderGestureRequest request, Offset location) {
+    if (!_accepts(request) || widget.isMenuLocked()) return;
+    final image = request.canUseImage
+        ? request.viewport?.getImageReadByOffset(location)
+        : null;
+    final selection = image == null
+        ? null
+        : request.imageSelection?.call(image);
     final settings = widget.openSettings, chapters = widget.openChapters;
     void invoke(VoidCallback action) {
-      if (_accepts(request)) action();
+      if (_accepts(request) && !widget.isMenuLocked()) action();
     }
 
     _contextMenus.show(
@@ -467,53 +485,81 @@ class ReaderGestureDetectorState extends State<ReaderGestureDetector>
           icon: Icons.exit_to_app,
           text: 'Exit'.tl,
           onClick: () {
-            if (_accepts(request)) unawaited(request.exit());
+            if (_accepts(request) && !widget.isMenuLocked()) {
+              unawaited(request.exit());
+            }
           },
         ),
         if (App.isDesktop && request.canUseImage)
           MenuEntry(
             icon: Icons.copy,
             text: 'Copy Image'.tl,
-            onClick: () =>
-                unawaited(_useImage(request, location, writeImageToClipboard)),
+            onClick: () => unawaited(
+              _useImage(
+                request,
+                image,
+                selection,
+                (image) => writeImageToClipboard(image.bytes),
+              ),
+            ),
           ),
         if (request.canUseImage)
           MenuEntry(
             icon: Icons.download_outlined,
             text: 'Save Image'.tl,
             onClick: () => unawaited(
-              _useImage(request, location, (image) async {
-                final filetype = detectFileType(image);
-                await saveFileForWindow(
+              _useImage(request, image, selection, (image) async {
+                await saveReaderImageForWindow(
                   context,
-                  filename: 'image${filetype.ext}',
-                  data: image,
+                  filename: image.filename,
+                  data: image.bytes,
+                );
+              }),
+            ),
+          ),
+        if (request.canUseImage)
+          MenuEntry(
+            icon: Icons.save_as_outlined,
+            text: 'Save image as'.tl,
+            onClick: () => unawaited(
+              _useImage(request, image, selection, (image) async {
+                await saveReaderImageForWindow(
+                  context,
+                  filename: image.filename,
+                  data: image.bytes,
+                  chooseLocation: true,
                 );
               }),
             ),
           ),
       ],
       isValid: () =>
-          mounted && !_inactive && !_disposed && request.isTargetCurrent(),
+          mounted &&
+          !_inactive &&
+          !_disposed &&
+          !widget.isMenuLocked() &&
+          request.isTargetCurrent(),
       changes: Listenable.merge([widget.changes, request.targetChanges]),
     );
   }
 
   Future<void> _useImage(
     ReaderGestureRequest request,
-    Offset location,
-    Future<void> Function(Uint8List) consume,
+    ReaderImageRead? image,
+    ReaderImageSelection? selection,
+    Future<void> Function(ReaderImageExport) consume,
   ) async {
     if (!_accepts(request) ||
+        widget.isMenuLocked() ||
         !request.canUseImage ||
         request.viewport == null) {
       return;
     }
     await useReaderImage(
       work: widget.imageWork,
-      read: () => request.viewport!.getImageByOffset(location),
+      read: () => selection == null ? Future.value(null) : image!.read(),
       isCurrent: () => _accepts(request),
-      consume: consume,
+      consume: (bytes) => consume(ReaderImageExport(selection!, bytes)),
       onMissing: () {
         if (mounted) context.showMessage(message: 'No Image'.tl);
       },

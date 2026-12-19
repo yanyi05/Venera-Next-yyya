@@ -9,6 +9,9 @@ import 'package:venera_next/features/reader/bottom_actions.dart';
 import 'package:venera_next/features/reader/image_favorite_controller.dart';
 import 'package:venera_next/features/reader/platform_effects_controller.dart';
 import 'package:venera_next/features/reader/progress_bar.dart';
+import 'package:venera_next/foundation/harmonyos.dart';
+
+import '../../support/native_test_environment.dart';
 
 void main() {
   testWidgets('closing bottom controls cancels an in-flight progress drag', (
@@ -105,7 +108,9 @@ void main() {
     )..addFont(File(font).readAsBytes().then(ByteData.sublistView))).load();
     await (FontLoader('MaterialIcons')..addFont(
           File(
-            'build/windows/x64/runner/Release/data/flutter_assets/fonts/MaterialIcons-Regular.otf',
+            windowsNativeTestFile(
+              'data/flutter_assets/fonts/MaterialIcons-Regular.otf',
+            ).path,
           ).readAsBytes().then(ByteData.sublistView),
         ))
         .load();
@@ -144,6 +149,7 @@ void main() {
     ),
     onChapters: chapters ? () => calls.add('chapters') : null,
     onSave: () => calls.add('save'),
+    onSaveAs: () => calls.add('saveAs'),
     onShare: () => calls.add('share'),
   );
 
@@ -395,6 +401,40 @@ void main() {
   }
 
   testWidgets(
+    'HarmonyOS disables system sharing while image saving remains usable',
+    (tester) async {
+      HarmonyOS.debugIsCurrent = true;
+      addTearDown(() => HarmonyOS.debugIsCurrent = null);
+      final calls = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) =>
+                Scaffold(body: Wrap(children: actions(context, calls))),
+          ),
+        ),
+      );
+      final share = tester.widget<IconButton>(
+        find.ancestor(
+          of: find.byIcon(Icons.share),
+          matching: find.byType(IconButton),
+        ),
+      );
+      expect(share.onPressed, isNull);
+      expect(
+        find.byTooltip(
+          'System sharing is not available on HarmonyOS. Save the image to Files instead.',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byIcon(Icons.share));
+      expect(calls, isEmpty);
+      await tester.tap(find.byIcon(Icons.download));
+      expect(calls, ['save']);
+    },
+  );
+
+  testWidgets(
     'capabilities control visibility and each action dispatches once',
     (tester) async {
       final calls = <String>[];
@@ -509,6 +549,28 @@ void main() {
       expect(find.byIcon(Icons.pause_circle_outline), findsOneWidget);
     },
   );
+
+  testWidgets('image save tap and hold dispatch separate actions', (
+    tester,
+  ) async {
+    final calls = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Wrap(children: actions(context, calls)),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byIcon(Icons.download));
+    await tester.pump();
+    expect(calls, ['save']);
+    calls.clear();
+    await tester.longPress(find.byIcon(Icons.download));
+    await tester.pump();
+    expect(calls, ['saveAs']);
+  });
 
   testWidgets('icon actions keep tooltip semantics and keyboard activation', (
     tester,

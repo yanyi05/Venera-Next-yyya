@@ -4,12 +4,25 @@ import 'package:dio/dio.dart' show CancelToken, DioException;
 import 'package:venera_next/network/request_scope.dart';
 
 import 'package:venera_next/foundation/image_work.dart';
+import 'package:venera_next/foundation/operation_failure.dart';
+
+const emptyReaderChapter = OperationFailure(
+  message: 'This chapter has no images',
+);
 
 /// Navigation capabilities shared by gallery and continuous view adapters.
 abstract interface class ReaderNavigationViewport {
   void toPage(int page);
   Future<void> animateToPage(int page);
   bool toChapter(int chapter, {bool toLastPage = false});
+}
+
+/// Relative turns can scroll a viewport while explicit image selection keeps
+/// using [ReaderNavigationViewport.toPage].
+abstract interface class ReaderScrollNavigationViewport
+    implements ReaderNavigationViewport {
+  bool get scrollsByPage;
+  bool scrollPage(bool forward, {required bool animated});
 }
 
 class ReaderNavigationState {
@@ -56,6 +69,7 @@ class ReaderController {
     required this.animationEnabled,
     required this.viewport,
     required this.onChanged,
+    this.onPageNavigationChanged,
     required this.onPageChanged,
     required this.onError,
   });
@@ -65,6 +79,7 @@ class ReaderController {
   final bool Function() animationEnabled;
   final ReaderNavigationViewport? Function() viewport;
   final void Function() onChanged;
+  final void Function()? onPageNavigationChanged;
   final void Function() onPageChanged;
   final void Function(Object, StackTrace) onError;
 
@@ -120,6 +135,7 @@ class ReaderController {
       if (!setContentImages(attempt, images)) {
         return ReaderContentLoadResult.ignored;
       }
+      if (images.isEmpty) throw emptyReaderChapter;
       await prepareMode();
       return completeContentLoad(attempt)
           ? ReaderContentLoadResult.ready
@@ -251,6 +267,22 @@ class ReaderController {
     _snapshot = null;
   }
 
+  void _notifyPageNavigation() => (onPageNavigationChanged ?? onChanged)();
+
+  bool turnPage(bool forward, {bool animated = true}) {
+    if (_disposed || content.isLoading) return false;
+    final view = viewport();
+    if (view == null) return false;
+    if (view is ReaderScrollNavigationViewport && view.scrollsByPage) {
+      final hadAnimation = _pendingPage != null;
+      resetAnimation();
+      if (hadAnimation) _notifyPageNavigation();
+      if (_disposed || !identical(viewport(), view)) return false;
+      return view.scrollPage(forward, animated: animated && animationEnabled());
+    }
+    return toPage(_page + (forward ? 1 : -1), animated: animated);
+  }
+
   bool toPage(int page, {bool animated = true}) {
     if (_disposed) return false;
     final view = viewport();
@@ -260,18 +292,21 @@ class ReaderController {
     if (page == _page && page != 1 && page != count && _pendingPage == null) {
       return false;
     }
+    // Finish an active turn with a jump so repeated keys do not restart the
+    // transition before the requested page has been selected.
+    final hasAnimation = animated && _pendingPage == null && animationEnabled();
     resetAnimation();
-    if (animated && animationEnabled()) {
+    if (hasAnimation) {
       _pendingPage = page;
       _snapshot = null;
       final generation = _generation;
-      onChanged();
+      _notifyPageNavigation();
       if (_disposed || generation != _generation) return true;
       void finish() {
         if (_disposed || generation != _generation) return;
         _pendingPage = null;
         _snapshot = null;
-        onChanged();
+        _notifyPageNavigation();
       }
 
       unawaited(
@@ -286,7 +321,7 @@ class ReaderController {
     } else {
       setPage(page);
       if (_disposed) return true;
-      onChanged();
+      _notifyPageNavigation();
       if (!_disposed) view.toPage(page);
     }
     return true;

@@ -10,10 +10,34 @@ class ReaderCrop {
     this.top = 0,
     this.right = 0,
     this.bottom = 0,
+    this.swapSidesOn = 'none',
   });
   final String mode;
   final double left, top, right, bottom;
+  final String swapSidesOn;
   bool get enabled => mode == 'auto' || mode == 'manual';
+  bool get usesPixelCrop =>
+      mode == 'auto' || (mode == 'manual' && (top > 0 || bottom > 0));
+  bool get usesRenderCrop =>
+      mode == 'manual' && top == 0 && bottom == 0 && (left != 0 || right != 0);
+  ReaderCrop forPage(int imageNumber) {
+    final swap = switch (swapSidesOn) {
+      'even' => imageNumber.isEven,
+      'odd' => imageNumber.isOdd,
+      _ => false,
+    };
+    return swap
+        ? ReaderCrop(
+            mode: mode,
+            left: right,
+            top: top,
+            right: left,
+            bottom: bottom,
+            swapSidesOn: swapSidesOn,
+          )
+        : this;
+  }
+
   String get cacheKey => '$mode:$left:$top:$right:$bottom';
   Map<String, Object> toJson() => {
     'mode': mode,
@@ -21,6 +45,7 @@ class ReaderCrop {
     'top': top,
     'right': right,
     'bottom': bottom,
+    if (swapSidesOn != 'none') 'swapSidesOn': swapSidesOn,
   };
   factory ReaderCrop.fromJson(Object? value) {
     if (value is! Map) return const ReaderCrop();
@@ -29,6 +54,7 @@ class ReaderCrop {
       return raw is num && raw.isFinite ? raw.toDouble().clamp(0, .4) : 0;
     }
 
+    final swap = value['swapSidesOn'];
     return ReaderCrop(
       mode: const ['auto', 'manual'].contains(value['mode'])
           ? value['mode'] as String
@@ -37,6 +63,9 @@ class ReaderCrop {
       top: margin('top'),
       right: margin('right'),
       bottom: margin('bottom'),
+      swapSidesOn: const ['even', 'odd'].contains(swap)
+          ? swap as String
+          : 'none',
     );
   }
 }

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Bind an unsigned HarmonyOS beta to its exact mainline or frozen source."""
+"""Bind an unsigned HarmonyOS package to its exact mainline or frozen source."""
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,9 @@ import re
 import struct
 import subprocess
 import zipfile
+
+from release_assets import file_records as release_file_records
+from release_assets import github_file_records as github_release_file_records
 
 
 REPOSITORY = "CyrilPeng/Venera-Next"
@@ -20,7 +25,17 @@ SHA = re.compile(r"[0-9a-f]{40}")
 VERSION = re.compile(r"\d+\.\d+\.\d+(?:-rc\.\d+)?")
 ASSETS = "resources/rawfile/flutter_assets/"
 METADATA = ASSETS + "assets/harmonyos-app-build.json"
+LABEL_SOURCE = "tool/harmonyos/app_labels.py"
+APP_LABEL = "VeneraNext"
 BUNDLE = "com.github.cyrilpeng.veneranext.harmony"
+RUNTIME_REPORT = "harmonyos-runtime-acceptance.json"
+RUNTIME_ACCEPTANCE_POLICIES = ("optional", "required", "stable_required")
+DISTRIBUTION_MODES = ("bundled", "independent_beta")
+RUNTIME_CHECKS = (
+    "startup", "source_and_reading", "archive_import", "directory_import",
+    "download", "backup_export_import", "same_key_upgrade", "cold_restart_reading",
+    "ui_and_capabilities",
+)
 NATIVE = {"librhttp.so", "libqjs.so", "libsqlite3.so", "libc++_shared.so",
           "liblodepng_flutter.so", "libzip_flutter.so", "libflutter_7zip.so", "libinappwebview.so"}
 NEXT_NATIVE = NATIVE - {"liblodepng_flutter.so", "libflutter_7zip.so"} | {"libvenera_native.so"}
@@ -54,10 +69,22 @@ def load_pin(root, *, next_candidate=False):
               else {"schema", "source_commit", "main_baseline", "first_release_build"})
     if next_candidate:
         fields.add("release_enabled")
+    if unified and "guide_delivery" in value:
+        fields.add("guide_delivery")
+    if unified and "runtime_acceptance" in value:
+        fields.add("runtime_acceptance")
+    if unified and "distribution" in value:
+        fields.add("distribution")
+    if unified and "channel" in value:
+        fields.add("channel")
     if (set(value) != fields
             or type(value["schema"]) is not int
             or value["schema"] not in ((2, 3) if next_candidate else (1,))
             or (unified and value["source_mode"] != "release_commit")
+            or ("guide_delivery" in value and value["guide_delivery"] != "repository")
+            or ("runtime_acceptance" in value and value["runtime_acceptance"] not in RUNTIME_ACCEPTANCE_POLICIES)
+            or ("distribution" in value and value["distribution"] not in DISTRIBUTION_MODES)
+            or ("channel" in value and (value["channel"] != "harmonyos" or value.get("distribution") != "bundled"))
             or (not unified and any(not isinstance(value[key], str) or not SHA.fullmatch(value[key])
                                     for key in ("source_commit", "main_baseline")))
             or type(value["first_release_build"]) is not int
@@ -83,7 +110,16 @@ def select_pin(root, *, preview_next=False):
 
 def check_distribution(pin, *, tagged):
     if tagged and pin["schema"] >= 2 and not pin["release_enabled"]:
-        raise ValueError("The reviewed next candidate is preview only; explicitly enable unsigned beta distribution after source, build and asset review")
+        raise ValueError("The reviewed next candidate is preview only; explicitly enable unsigned HAP distribution after source, build and asset review")
+
+
+def bundles_harmonyos(value):
+    mode = value.get("distribution", "bundled")
+    if (mode not in DISTRIBUTION_MODES or (
+            mode == "independent_beta" and (
+                value.get("schema") != 3 or value.get("source_mode") != "release_commit"))):
+        raise ValueError("Invalid HarmonyOS distribution mode")
+    return mode == "bundled"
 
 
 def is_release_only(name):
@@ -169,13 +205,19 @@ def context(root, source, environ, *, preview_next=False):
         raise ValueError("Release tag does not identify the checked-out commit")
     if environ.get("GITHUB_SHA", release_commit) != release_commit:
         raise ValueError("Checkout is not the caller's exact release commit")
-    value = {"schema": pin["schema"], "channel": "harmonyos-beta", "source_commit": source_commit,
+    value = {"schema": pin["schema"], "channel": pin.get("channel", "harmonyos-beta"), "source_commit": source_commit,
              "release_commit": release_commit,
             "version": version, "build": build, "tag": "v" + version,
             "run_id": environ.get("GITHUB_RUN_ID", "local"), "tagged": tagged,
             "changelog_sha256": sha256(changelog.encode()), "changelog": changelog}
     if pin["schema"] == 3:
         value["source_mode"] = "release_commit"
+        if "guide_delivery" in pin:
+            value["guide_delivery"] = pin["guide_delivery"]
+        if "runtime_acceptance" in pin:
+            value["runtime_acceptance"] = pin["runtime_acceptance"]
+        if "distribution" in pin:
+            value["distribution"] = pin["distribution"]
     else:
         value["main_baseline"] = pin["main_baseline"]
     if next_candidate:
@@ -187,10 +229,14 @@ def public_context(value):
     return {key: item for key, item in value.items() if key != "changelog"}
 
 
-def asset_names(version):
-    return {"hap": f"VeneraNext-{version}-harmonyos-arm64-unsigned.hap",
-            "manifest": "harmonyos-manifest.json", "checksums": "harmonyos-SHA256SUMS",
-            "zh": "harmonyos-install.zh.md", "en": "harmonyos-install.en.md"}
+def asset_names(version, *, guide_delivery=None):
+    if guide_delivery not in (None, "repository"):
+        raise ValueError("Invalid HarmonyOS installation guide delivery")
+    names = {"hap": f"VeneraNext-{version}-harmonyos-arm64-unsigned.hap",
+             "manifest": "harmonyos-manifest.json", "checksums": "harmonyos-SHA256SUMS"}
+    if guide_delivery is None:
+        names.update(zh="harmonyos-install.zh.md", en="harmonyos-install.en.md")
+    return names
 
 
 def elf(data):
@@ -234,7 +280,7 @@ def verify_next_dependencies(metadata, source, commit, files):
 
 
 def verify_bundle(directory, expected, source):
-    names = asset_names(expected["version"])
+    names = asset_names(expected["version"], guide_delivery=expected.get("guide_delivery"))
     actual = {p.name for p in directory.iterdir()}
     if actual != set(names.values()) or any(not p.is_file() or p.is_symlink() for p in directory.iterdir()):
         raise ValueError("Missing or unexpected HarmonyOS release assets")
@@ -247,7 +293,8 @@ def verify_bundle(directory, expected, source):
             or report.get("commit") != expected["source_commit"] or report.get("hap") != hap.name
             or report.get("bytes") != hap.stat().st_size or report.get("sha256") != sha256(hap.read_bytes())
             or metadata.get("release") != release or metadata.get("source_commit") != expected["source_commit"]
-            or metadata.get("purpose") != "full_reader_experiment" or metadata.get("entrypoint") != "lib/main.dart"
+            or metadata.get("purpose") != ("full_reader" if expected.get("channel") == "harmonyos" else "full_reader_experiment")
+            or metadata.get("entrypoint") != "lib/main.dart"
             or metadata.get("signed") is not False or metadata.get("runtime_verified") is not False
             or metadata.get("reader_integrated") is not True):
         raise ValueError("HAP is not an audited build of this source/release/run")
@@ -257,10 +304,15 @@ def verify_bundle(directory, expected, source):
     next_candidate = expected["schema"] >= 2
     native_names = NEXT_NATIVE if next_candidate else NATIVE
     source_names = tracked(source, commit)
+    labels_required = LABEL_SOURCE in source_names or "app_label" in metadata
+    if labels_required and metadata.get("app_label") != APP_LABEL:
+        raise ValueError("Missing or incorrect native launcher label policy")
     files = {n for n in source_names if n in {"pubspec.yaml", "pubspec.lock", "CHANGELOG.md"}
              or n.startswith("assets/") or (n.startswith("lib/") and n.endswith(".dart"))}
     if next_candidate:
         files |= {n for n in source_names if n == "release.json" or n.startswith("packages/")}
+    if LABEL_SOURCE in source_names:
+        files.add(LABEL_SOURCE)
     if set(metadata["source_files"]) != files:
         raise ValueError("Incomplete real reader source inventory")
     for name, digest in metadata["source_files"].items():
@@ -270,9 +322,11 @@ def verify_bundle(directory, expected, source):
         verify_next_dependencies(metadata, source, commit, source_names)
     for language in ("zh", "en"):
         guide = blob(source, commit, f"doc/distribution/harmonyos-reader.{language}.md").decode("utf-8").replace("\r\n", "\n")
+        if not guide.strip():
+            raise ValueError("Installation guide is empty in the reviewed source")
         for companion in ("zh", "en"):
             guide = guide.replace(f"harmonyos-reader.{companion}.md", f"harmonyos-install.{companion}.md")
-        if (directory / names[language]).read_text(encoding="utf-8") != guide:
+        if language in names and (directory / names[language]).read_text(encoding="utf-8") != guide:
             raise ValueError("Installation guide differs from the reviewed source")
     native = metadata["native_libraries"]
     if set(native) != native_names:
@@ -303,6 +357,16 @@ def verify_bundle(directory, expected, source):
                 or app.get("minAPIVersion") != 260000026 or app.get("targetAPIVersion") != 260000026
                 or sorted(module["module"].get("deviceTypes", [])) != ["phone", "tablet"]):
             raise ValueError("Actual HAP identity/version/API differs")
+        if labels_required:
+            # Historical source and manifests without this policy remain
+            # eligible for exact-asset recovery; new builds cannot omit it.
+            spec = importlib.util.spec_from_file_location(
+                "harmonyos_app_labels", Path(__file__).resolve().parents[2] / LABEL_SOURCE)
+            labels = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(labels)
+            if (labels.audit_hap_labels(archive) != APP_LABEL
+                    or report.get("packaged_app", {}).get("app_label") != APP_LABEL):
+                raise ValueError("Packaged native launcher label differs")
         libraries = {n for n in members if n.startswith("libs/") and n.endswith(".so")}
         if libraries != {"libs/arm64-v8a/" + n for n in native_names | {"libapp.so", "libflutter.so"}}:
             raise ValueError("Missing/unreviewed/wrong-architecture native libraries")
@@ -325,20 +389,53 @@ def verify_bundle(directory, expected, source):
     return {p.name: {"bytes": p.stat().st_size, "sha256": sha256(p.read_bytes())} for p in directory.iterdir()}
 
 
-def check_remote_release(release, expected, assets, *, published):
+def check_publish_context(expected):
     if expected.get("preview"):
         raise ValueError("Next-candidate preview assets cannot be published to a release")
     if expected.get("schema", 1) >= 2 and expected.get("tagged") is not True:
         raise ValueError("Next reader assets require a verified release-tag context before publication")
+
+
+def runtime_acceptance_policy(expected):
+    if "runtime_acceptance" not in expected:
+        return None
+    policy = expected["runtime_acceptance"]
+    if policy not in RUNTIME_ACCEPTANCE_POLICIES:
+        raise ValueError("Invalid HarmonyOS runtime acceptance policy")
+    return policy
+
+
+def runtime_report_required(expected):
+    policy = runtime_acceptance_policy(expected)
+    return bundles_harmonyos(expected) and (
+        policy == "required" or (policy == "stable_required" and "-" not in expected["version"]))
+
+
+def harmonyos_asset(name):
+    return name.lower().endswith(".hap") or "harmonyos" in name.lower()
+
+
+def check_remote_release(release, expected, assets, *, published):
+    check_publish_context(expected)
+    bundled = bundles_harmonyos(expected)
+    policy = runtime_acceptance_policy(expected) if bundled else None
     if (release.get("tag_name") != expected["tag"] or release.get("draft") is not (not published)
             or release.get("prerelease") is not ("-" in expected["version"])):
         raise ValueError("Wrong release tag/state/channel")
     remote = release.get("assets", [])
     if not isinstance(remote, list) or any(not isinstance(item, dict) for item in remote):
         raise ValueError("Invalid remote release asset inventory")
+    if not bundled and (assets or release.get("target_commitish") != expected["release_commit"]):
+        raise ValueError("Independent beta must not be bundled into a standard release or change its source")
+    reports = [item for item in remote if item.get("name") == RUNTIME_REPORT]
+    if reports and (policy is None or len(reports) != 1):
+        raise ValueError("Unexpected or duplicated HarmonyOS runtime acceptance report")
+    if published and runtime_report_required(expected) and not reports:
+        raise ValueError("Published release is missing its required runtime acceptance report")
     harmony_names = [item.get("name", "") for item in remote
                      if isinstance(item.get("name"), str)
-                     and (item["name"].lower().endswith(".hap") or "harmonyos" in item["name"].lower())]
+                     and item["name"] != RUNTIME_REPORT
+                     and harmonyos_asset(item["name"])]
     if set(harmony_names) != set(assets) or len(harmony_names) != len(assets):
         raise ValueError("Unexpected or duplicated HarmonyOS release assets")
     for name, record in assets.items():
@@ -353,7 +450,7 @@ def gh(*args):
     return subprocess.check_output(["gh", *args], timeout=120).decode("utf-8")
 
 
-def read_remote_release(tag, *, published):
+def read_remote_release(tag, *, published, allow_missing=False):
     if published:
         remote = json.loads(gh("api", f"repos/{REPOSITORY}/releases/tags/{tag}"))
         if not isinstance(remote, dict):
@@ -367,6 +464,8 @@ def read_remote_release(tag, *, published):
             or any(not isinstance(item, dict) for page in pages for item in page)):
         raise ValueError("Invalid release list response")
     matches = [item for page in pages for item in page if item.get("tag_name") == tag]
+    if not matches and allow_missing:
+        return None
     if len(matches) != 1:
         raise ValueError("Expected exactly one release draft for tag: " + tag)
     identifier = matches[0].get("id")
@@ -380,17 +479,203 @@ def read_remote_release(tag, *, published):
     return remote
 
 
+def check_draft_files(remote, expected, files):
+    bundled = bundles_harmonyos(expected)
+    policy = runtime_acceptance_policy(expected) if bundled else None
+    files = github_release_file_records(files)
+    if not bundled and any(harmonyos_asset(name) for name in files):
+        raise ValueError("Independent HarmonyOS beta files cannot enter a standard release")
+    assets = remote.get("assets")
+    if not isinstance(assets, list) or any(not isinstance(item, dict) for item in assets):
+        raise ValueError("Invalid draft asset inventory")
+    if any(not isinstance(item.get("name"), str) or not item["name"] for item in assets):
+        raise ValueError("Invalid draft asset name")
+    names = [item.get("name") for item in assets if item.get("name") != RUNTIME_REPORT]
+    if len(names) != len(files) or set(names) != set(files):
+        raise ValueError("Existing draft files differ; do not replace packages already under device review")
+    for name, record in files.items():
+        asset = next(item for item in assets if item.get("name") == name)
+        if (asset.get("state") != "uploaded" or asset.get("size") != record["bytes"]
+                or asset.get("digest") != "sha256:" + record["sha256"]):
+            raise ValueError("Existing draft package differs from the original build: " + name)
+    reports = [item for item in assets if item.get("name") == RUNTIME_REPORT]
+    if reports and (policy is None or len(reports) != 1):
+        raise ValueError("Unexpected or duplicated runtime report")
+
+
+def prepare_draft(expected, files, notes):
+    check_publish_context(expected)
+    if not notes.is_file() or notes.is_symlink() or not notes.read_text(encoding="utf-8").strip():
+        raise ValueError("Missing or empty release notes")
+    records = release_file_records(files)
+    github_release_file_records(records)
+    if not bundles_harmonyos(expected) and any(harmonyos_asset(name) for name in records):
+        raise ValueError("Independent HarmonyOS beta files cannot enter a standard release")
+    remote = read_remote_release(expected["tag"], published=False, allow_missing=True)
+    if remote is None:
+        arguments = ["release", "create", expected["tag"], *(str(path) for path in files),
+                     "--repo", REPOSITORY, "--verify-tag", "--target", expected["release_commit"],
+                     "--title", expected["tag"], "--notes-file", str(notes), "--draft"]
+        if "-" in expected["version"]:
+            arguments.append("--prerelease")
+        gh(*arguments)
+        remote = read_remote_release(expected["tag"], published=False)
+    if (remote.get("tag_name") != expected["tag"] or remote.get("draft") is not True
+            or remote.get("prerelease") is not ("-" in expected["version"])):
+        raise ValueError("Wrong release draft identity/channel")
+    check_draft_files(remote, expected, records)
+    print("Verified every draft package against the original build; existing packages were preserved")
+
+
+def publication_assets(directory, expected, source):
+    if bundles_harmonyos(expected):
+        return verify_bundle(directory, expected, source)
+    if directory.exists() and (
+            directory.is_symlink() or not directory.is_dir() or any(directory.iterdir())):
+        raise ValueError("Independent HarmonyOS beta assets must remain outside the standard release")
+    return {}
+
+
+def verify_standard_release_files(directory, expected, remote):
+    if bundles_harmonyos(expected):
+        return
+    parent = directory.parent
+    if not parent.is_dir() or parent.is_symlink():
+        raise ValueError("Missing standard release packages")
+    suffixes = {".ipa", ".dmg", ".apk", ".zip", ".exe", ".deb", ".rpm", ".zst", ".AppImage"}
+    files = [path for path in sorted(parent.iterdir())
+             if path.suffix in suffixes or (
+                 path.name.startswith("android-") and path.name.endswith("-manifest.json"))
+             or path.name == "release-verification.json"]
+    check_draft_files(remote, expected, release_file_records(files))
+
+
+def runtime_template(manifest):
+    metadata = manifest.get("build") if isinstance(manifest, dict) else None
+    release = metadata.get("release") if isinstance(metadata, dict) else None
+    if (not isinstance(release, dict) or manifest.get("status") != "packaging_pass"
+            or manifest.get("signed") is not False or manifest.get("runtime_verified") is not False
+            or manifest.get("reader_integrated") is not True
+            or not isinstance(release.get("source_commit"), str) or not SHA.fullmatch(release["source_commit"])
+            or manifest.get("commit") != release["source_commit"]
+            or not isinstance(release.get("version"), str) or not VERSION.fullmatch(release["version"])
+            or type(release.get("build")) is not int or not 245 <= release["build"] <= 2147483647
+            or manifest.get("hap") != asset_names(release["version"])["hap"]
+            or type(manifest.get("bytes")) is not int or manifest["bytes"] <= 0
+            or not isinstance(manifest.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", manifest["sha256"])):
+        raise ValueError("A runtime template requires an audited, source-bound unsigned reader manifest")
+    return {
+        "schema": 1, "source_commit": release["source_commit"],
+        "version": release["version"], "build": release["build"],
+        "hap_sha256": manifest["sha256"], "device_model": "", "os_version": "",
+        "tested_at": "",
+        "checks": {name: {"status": "not_run", "detail": ""} for name in RUNTIME_CHECKS},
+    }
+
+
+def validate_runtime_report(report, expected, assets, *, now=None):
+    fields = {"schema", "source_commit", "version", "build", "hap_sha256",
+              "device_model", "os_version", "tested_at", "checks"}
+    hap = asset_names(expected["version"])["hap"]
+    if (not isinstance(report, dict) or set(report) != fields or type(report["schema"]) is not int
+            or report["schema"] != 1 or type(report["build"]) is not int
+            or report["source_commit"] != expected["source_commit"]
+            or (report["version"], report["build"]) != (expected["version"], expected["build"])
+            or report["hap_sha256"] != assets[hap]["sha256"]):
+        raise ValueError("Runtime report does not identify this exact source, version and unsigned HAP")
+    for field in ("device_model", "os_version"):
+        if not isinstance(report[field], str) or not report[field].strip() or report[field].strip().lower() in {
+                "unknown", "todo", "tbd", "n/a", "not_run"}:
+            raise ValueError("Runtime report needs actual device and OS information")
+    try:
+        tested = datetime.fromisoformat(report["tested_at"])
+    except (TypeError, ValueError) as error:
+        raise ValueError("Runtime report needs an actual timezone-qualified test time") from error
+    if tested.tzinfo is None or tested > (now or datetime.now(timezone.utc)) + timedelta(minutes=5):
+        raise ValueError("Runtime report test time is missing a timezone or is in the future")
+    checks = report["checks"]
+    if not isinstance(checks, dict) or set(checks) != set(RUNTIME_CHECKS):
+        raise ValueError("Runtime report must cover every required device workflow")
+    for name, result in checks.items():
+        allowed = {"pass", "unsupported"} if name == "directory_import" else {"pass"}
+        if (not isinstance(result, dict) or set(result) != {"status", "detail"}
+                or not isinstance(result["status"], str) or result["status"] not in allowed
+                or not isinstance(result["detail"], str) or not result["detail"].strip()
+                or result["detail"].strip().lower() in {"unknown", "todo", "tbd", "not_run", "pending", "n/a"}):
+            raise ValueError("Device check is incomplete or failed: " + name)
+    return report
+
+
+def check_runtime(expected, assets, *, allow_pending=False, published=False):
+    if not bundles_harmonyos(expected):
+        remote = read_remote_release(expected["tag"], published=published)
+        check_remote_release(remote, expected, assets, published=published)
+        print("Standard release verified; HarmonyOS remains an independent unsigned beta, without device acceptance claims.")
+        return True
+    policy = runtime_acceptance_policy(expected)
+    if policy is None:
+        return True
+    remote = read_remote_release(expected["tag"], published=published)
+    check_remote_release(remote, expected, assets, published=published)
+    reports = [item for item in remote["assets"] if item.get("name") == RUNTIME_REPORT]
+    if not reports:
+        if not runtime_report_required(expected):
+            if policy == "optional":
+                print("Runtime acceptance report is optional; publication may proceed, "
+                      "and native-device acceptance remains pending.")
+            else:
+                print("Release policy allows this prerelease for device testing; native-device acceptance remains pending.")
+            return True
+        if allow_pending and not published:
+            print("Device acceptance is pending. Keep this draft and its packages; upload the reviewed "
+                  + RUNTIME_REPORT + " and rerun only the Release job after testing.")
+            return False
+        raise ValueError("Missing exact-HAP device acceptance report; publication is blocked")
+    asset = reports[0]
+    identifier = asset.get("id")
+    uploader = asset.get("uploader")
+    login = uploader.get("login") if isinstance(uploader, dict) else None
+    if (type(identifier) is not int or identifier <= 0 or asset.get("state") != "uploaded"
+            or type(asset.get("size")) is not int or not 0 < asset["size"] <= 65536
+            or not isinstance(login, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,39}", login)
+            or uploader.get("type") != "User"):
+        raise ValueError("Invalid runtime acceptance asset or uploader")
+    permission = json.loads(gh("api", f"repos/{REPOSITORY}/collaborators/{login}/permission"))
+    if not isinstance(permission, dict) or permission.get("permission") not in {"admin", "maintain", "write"}:
+        raise ValueError("Runtime acceptance must be reviewed and uploaded by a repository maintainer")
+    raw = gh("api", f"repos/{REPOSITORY}/releases/assets/{identifier}", "-H", "Accept: application/octet-stream")
+    data = raw.encode("utf-8")
+    if len(data) != asset["size"] or asset.get("digest") != "sha256:" + sha256(data):
+        raise ValueError("Runtime acceptance asset size or SHA-256 differs")
+    validate_runtime_report(json.loads(raw.removeprefix("\ufeff")), expected, assets)
+    print("Verified maintainer-reviewed native-device acceptance for this exact HAP")
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("config", "prepare", "verify", "verify-draft", "verify-published"))
+    parser.add_argument("action", choices=("config", "prepare", "verify", "verify-draft", "verify-published",
+                                          "prepare-draft", "runtime-template", "verify-runtime"))
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--source-root", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--github-output", type=Path)
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--notes-file", type=Path)
+    parser.add_argument("--release-files", type=Path, nargs="+")
+    parser.add_argument("--allow-pending", action="store_true")
     parser.add_argument("--preview-next", action="store_true",
                         help="Verify the reviewed >=245 candidate without rebuilding or publishing 244")
     args = parser.parse_args()
+    if args.action == "runtime-template":
+        if args.manifest is None or args.output is None:
+            parser.error("--manifest and --output are required")
+        value = runtime_template(json.loads(args.manifest.read_text(encoding="utf-8")))
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print("Created a source/HAP-bound template; every device check remains not_run")
+        return
     if args.action == "config":
         if args.preview_next and os.environ.get("GITHUB_REF_TYPE") == "tag":
             raise ValueError("A release tag cannot use the next-candidate preview")
@@ -399,6 +684,7 @@ def main():
         if args.github_output:
             with args.github_output.open("a", encoding="utf-8") as output:
                 output.write(f"source_commit={selected_source_commit(args.root, pin)}\n")
+                output.write(f"bundled_release={str(bundles_harmonyos(pin)).lower()}\n")
         print(json.dumps(pin | {"source_commit": selected_source_commit(args.root, pin)}))
         return
     if args.source_root is None:
@@ -413,12 +699,38 @@ def main():
         return
     if args.artifacts is None:
         parser.error("--artifacts is required")
-    assets = verify_bundle(args.artifacts, expected, args.source_root)
+    assets = (verify_bundle(args.artifacts, expected, args.source_root) if args.action == "verify"
+              else publication_assets(args.artifacts, expected, args.source_root))
+    if args.action == "prepare-draft":
+        if not args.release_files or args.notes_file is None:
+            parser.error("--release-files and --notes-file are required")
+        prepare_draft(expected, args.release_files, args.notes_file)
+        return
+    if args.action == "verify-runtime":
+        if not bundles_harmonyos(expected):
+            remote = read_remote_release(expected["tag"], published=False)
+            check_remote_release(remote, expected, assets, published=False)
+            verify_standard_release_files(args.artifacts, expected, remote)
+        ready = check_runtime(expected, assets, allow_pending=args.allow_pending)
+        if args.github_output:
+            with args.github_output.open("a", encoding="utf-8") as output:
+                output.write(f"ready={str(ready).lower()}\n")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary and not ready:
+            with Path(summary).open("a", encoding="utf-8") as output:
+                output.write("## HarmonyOS device acceptance pending\n\n"
+                             "All packages remain in the release draft. Test the exact unsigned HAP, "
+                             "upload the maintainer-reviewed `harmonyos-runtime-acceptance.json`, "
+                             "then rerun only the Release job. Do not rebuild or replace the tested packages.\n")
+        return
     if args.action in ("verify-draft", "verify-published"):
         published = args.action == "verify-published"
         release = read_remote_release(expected["tag"], published=published)
         check_remote_release(release, expected, assets, published=published)
-    print("Verified HarmonyOS source, version, native libraries and all five release assets")
+        verify_standard_release_files(args.artifacts, expected, release)
+        if published:
+            check_runtime(expected, assets, published=True)
+    print(f"Verified release source and assets; HarmonyOS bundled: {bundles_harmonyos(expected)}")
 
 
 if __name__ == "__main__":

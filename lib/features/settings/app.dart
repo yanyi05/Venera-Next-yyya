@@ -21,6 +21,7 @@ import 'package:venera_next/features/settings/webdav_settings.dart';
 import 'package:venera_next/features/sync/sync.dart';
 import 'package:venera_next/features/webdav_library/webdav_library.dart';
 import 'package:venera_next/foundation/app.dart';
+import 'package:venera_next/foundation/app_language.dart';
 import 'package:venera_next/routing/app_navigation.dart';
 import 'package:venera_next/foundation/appdata.dart';
 import 'package:venera_next/foundation/cache_manager.dart';
@@ -184,12 +185,7 @@ class _AppSettingsState extends State<AppSettings> {
         SelectSetting.preference(
           title: "Language".tl,
           preference: AppPreferences.language,
-          optionTranslation: const {
-            "system": "System",
-            "zh-CN": "简体中文",
-            "zh-TW": "繁體中文",
-            "en-US": "English",
-          },
+          optionTranslation: {...AppLanguage.options, 'system': 'System'.tl},
           onChanged: () {
             appNavigation.forceRebuild();
           },
@@ -225,7 +221,16 @@ class _WebdavSettingState extends State<_WebdavSetting> {
   late final TextEditingController fieldsController;
 
   bool isTesting = false;
-  bool upload = true;
+  bool? upload;
+
+  List<String> get connection => [url.trim(), user, pass];
+
+  bool get clearing => connection.every((value) => value.trim().isEmpty);
+
+  void updateConnection(void Function() change) => setState(() {
+    change();
+    upload = null;
+  });
 
   @override
   void initState() {
@@ -259,6 +264,11 @@ class _WebdavSettingState extends State<_WebdavSetting> {
 
   @override
   Widget build(BuildContext context) {
+    final sync = DataSyncScope.of(context);
+    final initial =
+        syncMode != DataSyncMode.manual &&
+        !clearing &&
+        !sync.isCurrentConnection(connection);
     return PopUpWidgetScaffold(
       title: "Webdav",
       body: AbsorbPointer(
@@ -274,7 +284,7 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                   border: OutlineInputBorder(),
                 ),
                 controller: urlController,
-                onChanged: (value) => url = value,
+                onChanged: (value) => updateConnection(() => url = value),
               ),
               const SizedBox(height: 12),
               TextField(
@@ -283,7 +293,7 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                   border: const OutlineInputBorder(),
                 ),
                 controller: userController,
-                onChanged: (value) => user = value,
+                onChanged: (value) => updateConnection(() => user = value),
               ),
               const SizedBox(height: 12),
               TextField(
@@ -292,7 +302,7 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                   border: const OutlineInputBorder(),
                 ),
                 controller: passController,
-                onChanged: (value) => pass = value,
+                onChanged: (value) => updateConnection(() => pass = value),
               ),
               const SizedBox(height: 12),
               TextField(
@@ -357,7 +367,7 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                     setState(() => syncInterval = value),
               ),
               const SizedBox(height: 12),
-              if (syncMode != DataSyncMode.manual) ...[
+              if (initial) ...[
                 Align(
                   alignment: Alignment.centerLeft,
                   child: Text('Initial sync'.tl),
@@ -388,7 +398,7 @@ class _WebdavSettingState extends State<_WebdavSetting> {
               const SizedBox(height: 16),
               AnimatedSize(
                 duration: const Duration(milliseconds: 200),
-                child: syncMode != DataSyncMode.manual
+                child: initial
                     ? Container(
                         padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
@@ -428,26 +438,35 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                   isLoading: isTesting,
                   onPressed: () async {
                     if (isTesting) return;
+                    if (initial) {
+                      if (upload == null) {
+                        context.showMessage(
+                          message: 'Choose Upload or Download.'.tl,
+                        );
+                        return;
+                      }
+                      if (!await confirmSyncDirection(
+                            context,
+                            upload: upload!,
+                          ) ||
+                          !context.mounted) {
+                        return;
+                      }
+                    }
                     setState(() {
                       isTesting = true;
                     });
-                    final clear =
-                        url.trim().isEmpty &&
-                        user.trim().isEmpty &&
-                        pass.trim().isEmpty;
-                    final testResult = await DataSyncScope.of(context)
-                        .configure(
-                          config: clear ? [] : [url.trim(), user, pass],
-                          excludedFields: disableSync,
-                          syncMode: syncMode,
-                          minutes: syncInterval,
-                          initialUpload: upload,
-                        );
+                    final testResult = await sync.configure(
+                      config: clearing ? [] : connection,
+                      excludedFields: disableSync,
+                      syncMode: syncMode,
+                      minutes: syncInterval,
+                      initialUpload: upload == true,
+                    );
                     if (!context.mounted) return;
                     setState(() => isTesting = false);
                     if (testResult.error) {
-                      context.showMessage(message: testResult.errorMessage!);
-                      context.showMessage(message: "Saved Failed".tl);
+                      context.showMessage(message: testResult.errorMessage!.tl);
                     } else {
                       context.showMessage(message: "Saved".tl);
                       appNavigation.rootPop();

@@ -22,6 +22,7 @@ import 'package:venera_next/foundation/app_data_operations.dart';
 import 'package:venera_next/foundation/comic_layout.dart';
 import 'package:venera_next/foundation/comic_type.dart';
 import 'package:venera_next/foundation/log.dart';
+import 'support/favorites_read_fixture.dart';
 
 void main() {
   late Directory directory;
@@ -40,7 +41,7 @@ void main() {
     App.cachePath = directory.path;
     previousSettings = jsonDecode(jsonEncode(appdata.toJson()['settings']));
     previousFavorites = _favoritesOwner;
-    _favoritesOwner = _Favorites();
+    _favoritesOwner = ReaderFavoritesStub();
     settings['autoReaderMode'] = true;
     settings['readerMode'] = 'galleryRightToLeft';
     settings['longStripReaderMode'] = 'continuousTopToBottom';
@@ -95,6 +96,56 @@ void main() {
     return reader;
   }
 
+  readerTest('viewport handoffs publish changed owners once and retain input', (
+    tester,
+  ) async {
+    final reader = await mount(tester);
+    var changes = 0;
+    reader.shellChanges.addListener(() => changes++);
+    final old = _Controller(), replacement = _Controller();
+    reader.onViewportChanged(old, true);
+    expect(reader.imageViewController, same(old));
+    expect(changes, 0);
+    tester.binding.scheduleFrame();
+    await tester.pump();
+    expect(changes, 1);
+    for (var i = 0; i < 4; i++) {
+      reader.onViewportChanged(old, false);
+      reader.onViewportChanged(old, true);
+    }
+    tester.binding.scheduleFrame();
+    await tester.pump();
+    expect(changes, 1, reason: 'The final viewport owner did not change.');
+    reader.toNextPage();
+    expect(old.visited, [reader.page]);
+    expect(
+      changes,
+      2,
+      reason: 'Same-chapter gallery navigation refreshes the shell once.',
+    );
+    final beforeHandoff = changes;
+    reader.onViewportChanged(old, false);
+    reader.onViewportChanged(replacement, true);
+    reader.onViewportChanged(old, false);
+    expect(reader.imageViewController, same(replacement));
+    tester.binding.scheduleFrame();
+    await tester.pump();
+    expect(changes, beforeHandoff + 1);
+    reader.onViewportChanged(old, false);
+    tester.binding.scheduleFrame();
+    await tester.pump();
+    expect(
+      changes,
+      beforeHandoff + 1,
+      reason: 'A stale detach cannot invalidate current input.',
+    );
+    reader.onViewportChanged(replacement, false);
+    expect(reader.imageViewController, isNull);
+    tester.binding.scheduleFrame();
+    await tester.pump();
+    expect(changes, beforeHandoff + 2);
+  });
+
   for (final cancelled in [false, true]) {
     readerTest(
       'real layout save waits for admission and checks cancellation=$cancelled',
@@ -144,11 +195,14 @@ void main() {
     tester,
   ) async {
     var closed = 0;
-    await mount(tester, onClosed: () => closed++);
+    final reader = await mount(tester, onClosed: () => closed++);
+    reader.onViewportChanged(_Controller(), true);
     expect(closed, 0);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 3));
     expect(closed, 1);
+    expect(reader.imageViewController, isNull);
+    expect(tester.takeException(), isNull);
   });
 
   readerTest(
@@ -798,7 +852,16 @@ class _ReaderHarness extends Reader {
           'two': 'Two',
           'three': 'Three',
         }),
-        history: _History(),
+        history: History.fromMap({
+          'id': 'comic',
+          'type': ComicType.local.value,
+          'time': 1000,
+          'title': 'Comic',
+          'subtitle': '',
+          'cover': '',
+          'ep': 2,
+          'page': 5,
+        }),
         initialChapter: 2,
         initialPage: 5,
       );
@@ -928,26 +991,6 @@ class _Controller extends Fake implements ReaderImageViewController {
   Future<void> animateToPage(int page) => animation.future;
   @override
   bool toChapter(int chapter, {bool toLastPage = false}) => false;
-}
-
-class _History extends Fake implements History {}
-
-class _Favorites extends ChangeNotifier implements LocalFavoritesManager {
-  @override
-  int get connectionGeneration => 1;
-
-  @override
-  Future<void> onRead(
-    String id,
-    ComicType type, {
-    int? generation,
-    void Function()? checkActive,
-  }) async {
-    checkActive?.call();
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 LocalFavoritesManager? _favoritesOwner;

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'cache_storage_snapshot.dart';
 import 'cache_scan.dart';
+import 'cover_cache_record.dart';
 import 'log.dart';
 
 import 'package:crypto/crypto.dart';
@@ -78,6 +79,17 @@ class CacheManager {
         type TEXT
       )
       ''');
+      database.execute('''
+        CREATE TABLE IF NOT EXISTS cover_validation (
+          identity TEXT PRIMARY KEY NOT NULL,
+          url TEXT NOT NULL,
+          cache_key TEXT NOT NULL,
+          checked_at INTEGER NOT NULL,
+          request_key TEXT NOT NULL,
+          etag TEXT,
+          last_modified TEXT
+        );
+      ''');
       _db = database;
     } catch (_) {
       database.dispose();
@@ -122,7 +134,7 @@ class CacheManager {
     List<int> data, [
     int duration = 7 * 24 * 60 * 60 * 1000,
   ]) {
-    final bytes = List<int>.of(data);
+    final bytes = Uint8List.fromList(data);
     return _enqueue(() => _writeCache(key, bytes, duration));
   }
 
@@ -168,9 +180,7 @@ class CacheManager {
   }
 
   /// Find cache by key.
-  /// If cache is expired, it will be deleted and return null.
-  /// If cache is not found, it will return null.
-  /// If cache is found, it will return the file, and update the expires time.
+  /// Discard missing, expired or empty entries before renewing valid files.
   Future<File?> findCache(String key) => _enqueue(() => _findCache(key));
 
   Future<File?> _findCache(String key) async {
@@ -204,7 +214,12 @@ class CacheManager {
       }
       return null;
     }
-    if (await file.exists()) {
+    final stat = await file.stat();
+    if (stat.type == FileSystemEntityType.file) {
+      if (stat.size == 0) {
+        await _delete(key);
+        return null;
+      }
       // update time
       var expires = now + 7 * 24 * 60 * 60 * 1000;
       _db.execute(
@@ -309,6 +324,59 @@ class CacheManager {
   /// Delete cache by key.
   Future<void> delete(String key) => _enqueue(() => _delete(key));
 
+  Future<CoverCacheRecord?> readCoverRecord(String identity) =>
+      _enqueue(() async {
+        final row = _db.select(
+          'SELECT * FROM cover_validation WHERE identity = ?;',
+          [identity],
+        ).firstOrNull;
+        if (row == null) return null;
+        return CoverCacheRecord(
+          url: row['url'] as String,
+          cacheKey: row['cache_key'] as String,
+          checkedAt: DateTime.fromMillisecondsSinceEpoch(
+            row['checked_at'] as int,
+            isUtc: true,
+          ),
+          validators: ThumbnailValidators(
+            requestKey: row['request_key'] as String,
+            etag: row['etag'] as String?,
+            lastModified: row['last_modified'] as String?,
+          ),
+        );
+      });
+
+  Future<void> writeCoverRecord(
+    String identity,
+    CoverCacheRecord record, {
+    void Function()? checkActive,
+  }) => _enqueue(() async {
+    checkActive?.call();
+    _db.execute(
+      '''
+          INSERT OR REPLACE INTO cover_validation
+            (identity, url, cache_key, checked_at, request_key, etag, last_modified)
+          VALUES (?, ?, ?, ?, ?, ?, ?);
+        ''',
+      [
+        identity,
+        record.url,
+        record.cacheKey,
+        record.checkedAt.millisecondsSinceEpoch,
+        record.validators.requestKey,
+        record.validators.etag,
+        record.validators.lastModified,
+      ],
+    );
+    // These are disposable validation receipts, not library metadata.
+    _db.execute('''
+          DELETE FROM cover_validation WHERE identity IN (
+            SELECT identity FROM cover_validation
+            ORDER BY checked_at DESC LIMIT -1 OFFSET 4096
+          );
+        ''');
+  });
+
   Future<void> _delete(String key) async {
     var res = _db.select(
       '''
@@ -399,6 +467,7 @@ class CacheManager {
     await Directory(_cachePath).delete(recursive: true);
     Directory(_cachePath).createSync(recursive: true);
     _db.execute('DELETE FROM cache');
+    _db.execute('DELETE FROM cover_validation;');
     _currentSize = 0;
   }
 }

@@ -150,6 +150,76 @@ certificate-trust security updates remain unchanged. The locked native
 callback-drain tests and complete RustSec scan pass with this update; HTTP
 settings, streaming cancellation and generated bridge APIs are unchanged.
 
+## QUIC transport security updates (2026-11-13)
+
+The complete-lockfile CI audit reported two denial-of-service advisories in
+`quinn-proto` 0.11.18 and one in `quinn-udp` 0.5.14. The precise registry updates
+select the first patched releases:
+
+| Crate | Previous | Updated | RustSec advisories |
+|---|---|---|---|
+| quinn-proto | 0.11.18 | 0.11.19 | [RUSTSEC-2026-0524](https://rustsec.org/advisories/RUSTSEC-2026-0524) (Retry token panic/allocation), [RUSTSEC-2026-0523](https://rustsec.org/advisories/RUSTSEC-2026-0523) (bidirectional stream limit) |
+| quinn-udp | 0.5.14 | 0.5.16 | [RUSTSEC-2026-0538](https://rustsec.org/advisories/RUSTSEC-2026-0538) (truncated datagram receive loop on the affected Apple/BSD receive paths) |
+
+Both versions come from the existing crates.io source and retain the Quinn
+project's MIT/Apache-2.0 licensing. `quinn-proto` changes its version and checksum.
+The patched `quinn-udp` uses the already selected `windows-sys` 0.52.0 dependency
+graph, so Cargo also removes its unused `windows-sys` 0.60.2, `windows-targets`
+0.53.5 and eight 0.53.1 architecture packages. This dependency edge is part of the
+upstream patch; Windows compilation and ownership regressions validate it.
+
+The build continues to use Rust 1.92.0, Flutter Rust Bridge 2.11.1 and the libc
+0.2.189 iOS compatibility pin. Validation uses the locked callback-drain tests,
+the complete cargo-audit 0.22.2 scan and fresh native libraries in the existing
+Linux, Windows, Android, macOS, iOS and HarmonyOS build checks. The original
+failing audit remains in the test-reorganization evidence. The allowed
+`pin-utils` unmaintained warning is tracked separately from vulnerabilities and
+unsoundness failures; the workflow retains its existing scan policy.
+
+## URL origin security update (2026-11-23)
+
+The complete-lockfile CI audit reported
+[RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html)
+in `url` 2.5.7: recursively nested `blob:` URLs can overflow the stack during
+`Url::origin()`. The precise Cargo update selects the first fixed version,
+`url` 2.5.9, and its required `form_urlencoded` 1.2.3 dependency. Only these
+two lockfile versions and checksums change. Both retain their existing
+crates.io sources and MIT/Apache-2.0 licensing.
+
+The generated bridge, Rust toolchain, Reqwest settings, callback-drain patch
+and exact libc 0.2.189 iOS compatibility pin remain unchanged. The full
+RustSec audit and fresh cloud native/platform checks validate this update;
+no vulnerability exclusion is added.
+
+## Cookie private-nonce security update (2026-11-23)
+
+The fresh release audit reported
+[RUSTSEC-2026-0594](https://rustsec.org/advisories/RUSTSEC-2026-0594.html)
+in `cookie` 0.18.1. The advisory concerns repeated AES-GCM nonces when Unix
+processes fork and generate private encrypted cookies on the forking thread.
+This application's resolved cookie dependency does not enable the `private`
+feature. The complete-lockfile gate still requires a patched version, so the
+precise Cargo update selects `cookie` 0.18.3. Only its version and checksum
+change; the existing dependency graph, Rust/bridge pins and HTTP settings stay
+the same. Fresh native builds and platform checks validate the updated lock.
+No vulnerability exclusion is added.
+
+## JSON validation security update (2026-12-07)
+
+The complete-lockfile CI audit reported
+[RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html)
+in `serde_json` 1.0.145. Deserializing `RawValue` from an untrusted map can
+bypass JSON validation. The precise Cargo update selects the first patched
+version, `serde_json` 1.0.157 (MIT OR Apache-2.0), and its new floating-point
+formatting dependency, `zmij` 1.0.23 (MIT). Their crates.io checksums match
+the published registry metadata, and both require Rust 1.71 or newer.
+
+The other locked packages, direct dependency declarations, generated bridge,
+callback-drain patch, Rust 1.92.0 toolchain and libc 0.2.189 iOS compatibility
+pin are retained. Validation uses the complete RustSec audit and the existing
+native callback, Flutter network, iOS compatibility and platform CI checks
+with libraries compiled from this commit. No vulnerability exclusion is added.
+
 ## Building the patched source
 
 Windows/Linux CMake, Android Gradle and iOS/macOS pod scripts all invoke the

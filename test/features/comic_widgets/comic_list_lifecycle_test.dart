@@ -5,13 +5,129 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_next/features/comic_source/models.dart';
 import 'package:venera_next/features/comic_widgets/comic_list.dart';
 import 'package:venera_next/features/comic_widgets/comic_tile.dart';
+import 'package:venera_next/features/comic_widgets/cover_hero_ids.dart';
 import 'package:venera_next/foundation/appdata.dart';
 import 'package:venera_next/foundation/res.dart';
 
 Comic _comic(String title, {List<String>? tags}) =>
     Comic(title, '', title, null, tags, '', 'webdav_library', null, null);
 
+class _ObservedComic extends Comic {
+  _ObservedComic()
+    : super(
+        'Offscreen',
+        '',
+        'observed',
+        null,
+        const [],
+        '',
+        'webdav_library',
+        null,
+        null,
+      );
+
+  int reads = 0;
+
+  @override
+  String get title {
+    reads++;
+    return super.title;
+  }
+}
+
 void main() {
+  test('cover identities belong to their section and source', () {
+    final history = ComicCoverHeroIds();
+    final local = ComicCoverHeroIds();
+    final original = _comic('Shared ID');
+    final replacement = _comic('Shared ID');
+    final otherSource = Comic(
+      original.title,
+      '',
+      original.id,
+      null,
+      const [],
+      '',
+      'another_source',
+      null,
+      null,
+    );
+    final id = history.forComic(original);
+    expect(history.forComic(replacement), id);
+    final ids = {
+      id,
+      local.forComic(original),
+      history.forComic(otherSource),
+      ComicCoverHeroIds.allocate(),
+    };
+    expect(ids, hasLength(4));
+    history.retain([replacement]);
+    expect(history.forComic(replacement), id);
+    expect(ids.contains(history.forComic(otherSource)), isFalse);
+  });
+
+  testWidgets('unfiltered large grids leave offscreen metadata unread', (
+    tester,
+  ) async {
+    final observed = _ObservedComic();
+    final comics = <Comic>[
+      for (var i = 0; i < 1200; i++) _comic('Visible $i'),
+      observed,
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CustomScrollView(slivers: [SliverGridComics(comics: comics)]),
+        ),
+      ),
+    );
+    expect(observed.reads, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'layout rebuilds reuse filtering while changed input metadata is refreshed',
+    (tester) async {
+      appdata.settings['blockedWords'] = <String>['Hidden'];
+      final observed = _ObservedComic();
+      final comics = <Comic>[
+        for (var i = 0; i < 100; i++) _comic('Visible $i'),
+        observed,
+      ];
+      Widget build() => MaterialApp(
+        home: Scaffold(
+          body: CustomScrollView(slivers: [SliverGridComics(comics: comics)]),
+        ),
+      );
+      await tester.pumpWidget(build());
+      final reads = observed.reads;
+      expect(reads, greaterThan(0));
+      await tester.pumpWidget(build());
+      await tester.pump();
+      expect(observed.reads, reads);
+      comics[comics.length - 1] = Comic(
+        'Hidden',
+        '',
+        observed.id,
+        null,
+        const [],
+        '',
+        observed.sourceKey,
+        null,
+        null,
+      );
+      await tester.pumpWidget(build());
+      await tester.pump();
+      expect(find.text('Hidden by keyword filters: 1 comics'), findsOneWidget);
+      comics.removeLast();
+      await tester.pumpWidget(build());
+      await tester.pump();
+      expect(find.text('Hidden by keyword filters: 1 comics'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets(
     'duplicate source entries retain distinct hero identities after refresh',
     (tester) async {

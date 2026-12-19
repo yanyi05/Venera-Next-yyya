@@ -55,8 +55,15 @@ class ReadLaterButton extends StatelessWidget {
   }
 }
 
-class ReadLaterSummary extends StatelessWidget {
+class ReadLaterSummary extends StatefulWidget {
   const ReadLaterSummary({super.key});
+
+  @override
+  State<ReadLaterSummary> createState() => _ReadLaterSummaryState();
+}
+
+class _ReadLaterSummaryState extends State<ReadLaterSummary> {
+  final _heroIds = ComicCoverHeroIds();
 
   @override
   Widget build(BuildContext context) {
@@ -64,7 +71,11 @@ class ReadLaterSummary extends StatelessWidget {
     return ListenableBuilder(
       listenable: Listenable.merge([manager, appdata.settings]),
       builder: (context, _) {
-        final comics = manager.getReadLaterComics(limit: 10);
+        final comics = comicsVisibleByKeyword(
+          manager.getReadLaterComics(limit: 10),
+          ComicKeywordScope.personal,
+        );
+        _heroIds.retain(comics);
         final folder = manager.readLaterFolder;
         final count = folder == null ? 0 : manager.count(folder);
         return SliverToBoxAdapter(
@@ -90,7 +101,7 @@ class ReadLaterSummary extends StatelessWidget {
                       ? null
                       : () => context.to(() => const ReadLaterPage()),
                 ),
-                if (comics.isEmpty)
+                if (count == 0)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                     child: Text(
@@ -98,7 +109,7 @@ class ReadLaterSummary extends StatelessWidget {
                           .tl,
                     ),
                   )
-                else
+                else if (comics.isNotEmpty)
                   SizedBox(
                     height: 152,
                     child: ListView.builder(
@@ -112,12 +123,7 @@ class ReadLaterSummary extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                         child: SimpleComicTile(
                           comic: comics[index],
-                          // Keep hero tags separate from the adjacent history card.
-                          heroID: Object.hash(
-                            'readLater',
-                            comics[index].id,
-                            comics[index].type,
-                          ),
+                          heroID: _heroIds.forComic(comics[index]),
                           gaplessPlayback: true,
                         ),
                       ),
@@ -162,6 +168,7 @@ class ReadLaterPage extends StatelessWidget {
               else
                 SliverGridComics(
                   comics: comics,
+                  keywordScope: ComicKeywordScope.personal,
                   useFavoriteDisplaySettings: true,
                   menuBuilder: (comic) => [
                     MenuEntry(

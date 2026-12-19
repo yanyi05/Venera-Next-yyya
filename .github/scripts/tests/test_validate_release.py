@@ -34,6 +34,9 @@ class ValidateReleaseTests(unittest.TestCase):
                 '    version: "2.11.1"\n'
             ),
         }
+        for name in ("comic_source", "js"):
+            for lang in ("zh", "en"):
+                files[f"doc/api/{name}.{lang}.md"] = "# API\n"
         installer = (
             "[Setup]\nUninstallDisplayName={#MyAppName}\n[Run]\n"
             'Filename: "{app}\\{#MyAppExeName}"; '
@@ -97,6 +100,22 @@ class ValidateReleaseTests(unittest.TestCase):
         output = self.invoke(ref="refs/tags/v1.2.3", ref_type="tag")
         self.assertIn("Release metadata for v1.2.3 is valid", output)
 
+    def test_only_stable_release_blocks_stale_api_wording(self):
+        for name, marker in (
+            ("js.zh", "缩略图恢复目前属于未发布更新。"),
+            ("js.en", "The array API is unreleased."),
+            ("comic_source.zh", "以下扩展属于待发布版本。"),
+            ("comic_source.en", "Use a commit test build first."),
+            ("comic_source.en", "Validate with the corresponding commit build."),
+        ):
+            with self.subTest(name=name):
+                path = f"doc/api/{name}.md"
+                doc = self.root / path
+                doc.write_text(f"# API\n{marker}\n", encoding="utf-8")
+                self.invoke("--build-only")
+                self.assertIn(f"{path}:2:", self.invoke("--tag", "v1.2.3", status=1))
+                doc.write_text("# API\n", encoding="utf-8")
+
     def test_release_rejects_malformed_and_mismatched_tags(self):
         for tag in ("main", "v9.9.9", "v1.2.3-rc.1"):
             with self.subTest(tag=tag):
@@ -132,6 +151,23 @@ class ValidateReleaseTests(unittest.TestCase):
         )
         self.assertEqual(target.read_text(encoding="utf-8"), "- Release notes\n")
 
+    def test_repository_install_guides_are_validated_without_entering_release_notes(self):
+        policy = self.root / '.github/harmonyos-next.json'
+        policy.parent.mkdir()
+        policy.write_text('{"guide_delivery": "repository"}', encoding='utf-8')
+        for language in ('zh', 'en'):
+            guide = self.root / f'doc/distribution/harmonyos-reader.{language}.md'
+            guide.parent.mkdir(parents=True, exist_ok=True)
+            guide.write_text('# Installation\n', encoding='utf-8')
+        target = self.root / 'notes.md'
+        self.invoke('--write-notes', str(target), ref='refs/tags/v1.2.3', ref_type='tag')
+        notes = target.read_text(encoding='utf-8')
+        self.assertEqual(notes, '- Release notes\n')
+        guide.write_text(' \n', encoding='utf-8')
+        target.unlink()
+        self.invoke('--write-notes', str(target), ref='refs/tags/v1.2.3', ref_type='tag', status=1)
+        self.assertFalse(target.exists())
+
     def test_branch_mode_keeps_all_metadata_guards(self):
         invalid = {
             "release.json": '{}\n',
@@ -150,6 +186,29 @@ class ValidateReleaseTests(unittest.TestCase):
                     self.invoke("--build-only", status=1)
                 finally:
                     target.write_bytes(original)
+
+    def test_independent_beta_release_notes_only_use_the_version_summary(self):
+        policy = self.root / '.github/harmonyos-next.json'
+        policy.parent.mkdir()
+        policy.write_text('{"guide_delivery": "repository", "distribution": "independent_beta"}', encoding='utf-8')
+        target = self.root / 'notes.md'
+        self.invoke('--write-notes', str(target), ref='refs/tags/v1.2.3', ref_type='tag')
+        notes = target.read_text(encoding='utf-8')
+        self.assertEqual(notes, '- Release notes\n')
+
+    def test_official_harmonyos_release_notes_only_use_the_version_summary(self):
+        policy = self.root / '.github/harmonyos-next.json'
+        policy.parent.mkdir()
+        policy.write_text('{"guide_delivery": "repository", "distribution": "bundled", '
+                          '"channel": "harmonyos", "runtime_acceptance": "optional"}', encoding='utf-8')
+        for language in ('zh', 'en'):
+            guide = self.root / f'doc/distribution/harmonyos-reader.{language}.md'
+            guide.parent.mkdir(parents=True, exist_ok=True)
+            guide.write_text('# Installation\n', encoding='utf-8')
+        target = self.root / 'notes.md'
+        self.invoke('--write-notes', str(target), ref='refs/tags/v1.2.3', ref_type='tag')
+        notes = target.read_text(encoding='utf-8')
+        self.assertEqual(notes, '- Release notes\n')
 
     def test_complete_build_keeps_branch_and_release_paths_separate(self):
         workflow = (ROOT / ".github/workflows/main.yml").read_text(encoding="utf-8")
@@ -170,9 +229,13 @@ class ValidateReleaseTests(unittest.TestCase):
         )
         release = workflow.split("\n  Release:\n", 1)[1]
         self.assertIn(
-            "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')",
+            "always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')",
             release,
         )
+        for job in ('Release_Metadata', 'Quality', 'Build'):
+            self.assertIn(f"needs.{job}.result == 'success'", release)
+        self.assertIn("bundled_harmonyos == 'true' && needs.HarmonyOS.result == 'success'", release)
+        self.assertIn("bundled_harmonyos == 'false' && needs.HarmonyOS.result == 'skipped'", release)
         self.assertIn(
             "run: python3 .github/scripts/validate_release.py --write-notes", release
         )

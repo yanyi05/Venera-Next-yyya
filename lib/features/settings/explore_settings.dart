@@ -8,6 +8,8 @@ import 'package:venera_next/features/settings/keyword_blocking.dart';
 import 'package:venera_next/foundation/translations.dart';
 import 'package:venera_next/foundation/widget_utils.dart';
 import 'package:venera_next/routing/app_navigation.dart';
+import 'package:venera_next/components/discovery_options.dart';
+import 'package:venera_next/routing/discovery_management.dart';
 
 class ExploreSettings extends StatefulWidget {
   const ExploreSettings({super.key});
@@ -31,22 +33,6 @@ class _ExploreSettingsState extends State<ExploreSettings> {
           title: "Size of comic tile".tl,
           preference: DiscoveryPreferences.comicTileScale,
         ).toSliver(),
-        PopupWindowSetting(
-          title: "Explore Pages".tl,
-          builder: setExplorePagesWidget,
-        ).toSliver(),
-        PopupWindowSetting(
-          title: "Category Pages".tl,
-          builder: setCategoryPagesWidget,
-        ).toSliver(),
-        PopupWindowSetting(
-          title: "Network Favorite Pages".tl,
-          builder: setFavoritesPagesWidget,
-        ).toSliver(),
-        PopupWindowSetting(
-          title: "Search Sources".tl,
-          builder: setSearchSourcesWidget,
-        ).toSliver(),
         SwitchSetting.preference(
           title: "Show favorite status on comic tile".tl,
           preference: DiscoveryPreferences.showFavoriteStatusOnTile,
@@ -66,10 +52,6 @@ class _ExploreSettingsState extends State<ExploreSettings> {
         SwitchSetting.preference(
           title: "Show update status on comic tile".tl,
           preference: DiscoveryPreferences.showUpdateStatusOnTile,
-        ).toSliver(),
-        SwitchSetting.preference(
-          title: "Reverse default chapter order".tl,
-          preference: AppPreferences.reverseChapterOrder,
         ).toSliver(),
         PopupWindowSetting(
           title: "Keyword blocking".tl,
@@ -127,57 +109,25 @@ class _ExploreSettingsState extends State<ExploreSettings> {
 }
 
 Widget setExplorePagesWidget() {
-  var pages = <String, String>{};
-  for (var c in ComicSource.all()) {
-    for (var page in c.explorePages) {
-      pages[page.title] = page.title.ts(c.key);
-    }
-  }
-  return MultiPagesFilter(
-    title: "Explore Pages".tl,
-    preference: DiscoveryPreferences.explorePages,
-    pages: pages,
+  return const DiscoveryManagementPanel(
+    initialSection: DiscoverySection.explore,
   );
 }
 
 Widget setCategoryPagesWidget() {
-  var pages = <String, String>{};
-  for (var c in ComicSource.all()) {
-    if (c.categoryData != null) {
-      pages[c.categoryData!.key] = c.categoryData!.title;
-    }
-  }
-  return MultiPagesFilter(
-    title: "Category Pages".tl,
-    preference: DiscoveryPreferences.categoryPages,
-    pages: pages,
+  return const DiscoveryManagementPanel(
+    initialSection: DiscoverySection.categories,
   );
 }
 
 Widget setFavoritesPagesWidget() {
-  var pages = <String, String>{};
-  for (var c in ComicSource.all()) {
-    if (c.favoriteData != null) {
-      pages[c.favoriteData!.key] = c.favoriteData!.title;
-    }
-  }
-  return MultiPagesFilter(
-    title: "Network Favorite Pages".tl,
-    preference: DiscoveryPreferences.favoritePages,
-    pages: pages,
+  return const DiscoveryManagementPanel(
+    initialSection: DiscoverySection.favorites,
   );
 }
 
 Widget setSearchSourcesWidget() {
-  var pages = <String, String>{};
-  for (var c in ComicSource.all()) {
-    if (c.searchPageData != null) {
-      pages[c.key] = c.name;
-    }
-  }
-  return MultiPagesFilter(
-    title: "Search Sources".tl,
-    preference: DiscoveryPreferences.searchSources,
-    pages: pages,
+  return const DiscoveryManagementPanel(
+    initialSection: DiscoverySection.search,
   );
 }

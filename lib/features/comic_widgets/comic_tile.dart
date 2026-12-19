@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:venera_next/foundation/application_preferences.dart';
 import 'package:venera_next/foundation/global_preference_store.dart';
 import 'package:venera_next/foundation/keyword_settings_store.dart';
+import 'package:venera_next/foundation/keyword_rule.dart';
 import 'package:venera_next/foundation/navigation_admission.dart';
 import 'package:venera_next/components/settings_save_state.dart';
 
@@ -9,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:venera_next/components/gesture.dart';
 import 'package:venera_next/components/image.dart';
+import 'package:venera_next/components/comic_cover.dart';
 import 'package:venera_next/components/menu.dart';
 import 'package:venera_next/components/message.dart';
 import 'package:venera_next/components/select.dart';
@@ -28,17 +30,29 @@ typedef ComicPageBuilder =
       required String id,
       required String sourceKey,
       String? cover,
+      required bool useListCover,
       String? title,
       int? heroID,
     });
 
 typedef AddComicFavoriteHandler =
-    Future<void> Function(BuildContext context, List<Comic> comics);
+    Future<void> Function(
+      BuildContext context,
+      List<Comic> comics, {
+      bool Function()? isCurrent,
+      VoidCallback? onAdded,
+    });
 typedef ComicTileStateResolver = ComicTileState Function(Comic comic);
 typedef ComicTileImageProviderResolver = ImageProvider? Function(Comic comic);
+
+enum ComicTileCoverRefresh { disabled, list, metadata }
+
+typedef ComicCoverRefreshResolver = ComicTileCoverRefresh Function(Comic comic);
 typedef ComicWidgetListenerRegistrar = void Function(VoidCallback listener);
 typedef ComicFavoriteDisplayStateResolver =
     ComicFavoriteDisplayState Function();
+typedef ComicKeywordRuleEditor =
+    Future<void> Function(BuildContext context, KeywordRule rule);
 
 class ComicTileState {
   const ComicTileState({
@@ -77,27 +91,35 @@ ComicPageBuilder? _comicPageBuilder;
 AddComicFavoriteHandler? _addComicFavoriteHandler;
 ComicTileStateResolver? _comicTileStateResolver;
 ComicTileImageProviderResolver? _comicTileImageProviderResolver;
+ComicCoverRefreshResolver? _comicCoverRefreshResolver;
 ComicWidgetListenerRegistrar? _addComicWidgetStateListener;
 ComicWidgetListenerRegistrar? _removeComicWidgetStateListener;
 ComicFavoriteDisplayStateResolver? _comicFavoriteDisplayStateResolver;
+ComicKeywordRuleEditor? _comicKeywordRuleEditor;
 
 void configureComicWidgets({
   ComicPageBuilder? comicPageBuilder,
   AddComicFavoriteHandler? addFavorite,
   ComicTileStateResolver? tileStateResolver,
   ComicTileImageProviderResolver? tileImageProviderResolver,
+  ComicCoverRefreshResolver? coverRefreshResolver,
   ComicWidgetListenerRegistrar? addStateListener,
   ComicWidgetListenerRegistrar? removeStateListener,
   ComicFavoriteDisplayStateResolver? favoriteDisplayStateResolver,
+  ComicKeywordRuleEditor? keywordRuleEditor,
 }) {
   _comicPageBuilder = comicPageBuilder;
   _addComicFavoriteHandler = addFavorite;
   _comicTileStateResolver = tileStateResolver;
   _comicTileImageProviderResolver = tileImageProviderResolver;
+  _comicCoverRefreshResolver = coverRefreshResolver;
   _addComicWidgetStateListener = addStateListener;
   _removeComicWidgetStateListener = removeStateListener;
   _comicFavoriteDisplayStateResolver = favoriteDisplayStateResolver;
+  _comicKeywordRuleEditor = keywordRuleEditor;
 }
+
+ComicKeywordRuleEditor? get comicKeywordRuleEditor => _comicKeywordRuleEditor;
 
 void addComicWidgetStateListener(VoidCallback listener) {
   _addComicWidgetStateListener?.call(listener);
@@ -112,56 +134,46 @@ ComicFavoriteDisplayState comicFavoriteDisplayState() {
       const ComicFavoriteDisplayState();
 }
 
-Widget _buildComicPage({
-  required String id,
-  required String sourceKey,
-  String? cover,
-  String? title,
-  int? heroID,
-}) {
-  final builder =
-      _comicPageBuilder ??
-      (throw StateError("Comic page builder is not configured."));
-  return builder(
-    id: id,
-    sourceKey: sourceKey,
-    cover: cover,
-    title: title,
-    heroID: heroID,
-  );
-}
-
-void _openComicPage({
-  BuildContext? context,
-  required String id,
-  required String sourceKey,
-  String? cover,
-  String? title,
-  int? heroID,
-}) {
+/// Opens details on the navigator that owns [context], or the main navigator.
+///
+/// Dialog callers pass their own context to open details above the dialog.
+void openComicPage({BuildContext? context, required Comic comic, int? heroID}) {
   final targetContext =
       context ?? appNavigation.mainNavigatorKey?.currentContext;
-  targetContext?.to(
-    () => _buildComicPage(
-      id: id,
-      sourceKey: sourceKey,
-      cover: cover,
-      title: title,
+  targetContext?.to(() {
+    final builder =
+        _comicPageBuilder ??
+        (throw StateError("Comic page builder is not configured."));
+    return builder(
+      id: comic.id,
+      sourceKey: comic.sourceKey,
+      cover: comic.cover,
+      useListCover:
+          _comicCoverRefreshResolver?.call(comic) == ComicTileCoverRefresh.list,
+      title: comic.title,
       heroID: heroID,
-    ),
-  );
+    );
+  });
 }
 
-Future<void> _addComicToFavorites(BuildContext context, List<Comic> comics) {
+Future<void> addComicsToFavorites(
+  BuildContext context,
+  List<Comic> comics, {
+  bool Function()? isCurrent,
+  VoidCallback? onAdded,
+}) {
   final handler =
       _addComicFavoriteHandler ??
       (throw StateError("Add comic favorite handler is not configured."));
-  return handler(context, comics);
+  return handler(context, comics, isCurrent: isCurrent, onAdded: onAdded);
 }
 
 ImageProvider? _findImageProvider(Comic comic) {
   return _comicTileImageProviderResolver?.call(comic);
 }
+
+/// Resolves the image provider used by [ComicTile.buildImage].
+ImageProvider? comicTileImageProvider(Comic comic) => _findImageProvider(comic);
 
 ComicTileState _tileState(Comic comic) {
   return _comicTileStateResolver?.call(comic) ?? const ComicTileState();
@@ -183,6 +195,7 @@ class ComicTile extends StatelessWidget {
     super.key,
     required this.comic,
     this.enableLongPressed = true,
+    this.enableContextMenu = true,
     this.badge,
     this.menuOptions,
     this.onTap,
@@ -195,6 +208,8 @@ class ComicTile extends StatelessWidget {
   final Comic comic;
 
   final bool enableLongPressed;
+
+  final bool enableContextMenu;
 
   final String? badge;
 
@@ -215,13 +230,7 @@ class ComicTile extends StatelessWidget {
       onTap!();
       return;
     }
-    _openComicPage(
-      id: comic.id,
-      sourceKey: comic.sourceKey,
-      cover: comic.cover,
-      title: comic.title,
-      heroID: heroID,
-    );
+    openComicPage(comic: comic, heroID: heroID);
   }
 
   void _onLongPressed(BuildContext context) {
@@ -251,12 +260,7 @@ class ComicTile extends StatelessWidget {
         icon: Icons.chrome_reader_mode_outlined,
         text: 'Details'.tl,
         onClick: () {
-          _openComicPage(
-            id: comic.id,
-            sourceKey: comic.sourceKey,
-            cover: comic.cover,
-            title: comic.title,
-          );
+          openComicPage(comic: comic);
         },
       ),
       MenuEntry(
@@ -271,7 +275,7 @@ class ComicTile extends StatelessWidget {
         icon: Icons.stars_outlined,
         text: 'Add to favorites'.tl,
         onClick: () {
-          _addComicToFavorites(context, [comic]);
+          addComicsToFavorites(context, [comic]);
         },
       ),
       MenuEntry(
@@ -329,7 +333,7 @@ class ComicTile extends StatelessWidget {
         final separateProgress =
             historyDescription != null &&
             state.historyCompactDescription != null;
-        // Keep multi-line progress over the cover, not over the comic title.
+        // Every detailed-mode status is confined to the cover.
         return Stack(
           children: [
             Positioned.fill(child: child),
@@ -341,18 +345,21 @@ class ComicTile extends StatelessWidget {
                   : 6,
               top: compact ? 6 : 8,
               right: type == 'detailed'
-                  ? separateProgress
-                        ? math.max(
-                            16.0,
-                            constraints.maxWidth -
-                                16 -
-                                (constraints.maxHeight - 16) * 0.68,
-                          )
-                        : 16
+                  ? math.max(
+                      16.0,
+                      constraints.maxWidth -
+                          16 -
+                          (constraints.maxHeight - 16) * 0.68,
+                    )
                   : compact
                   ? 4
                   : 6,
               child: Container(
+                constraints: type == 'detailed'
+                    ? BoxConstraints(
+                        maxHeight: math.max(0.0, constraints.maxHeight - 16),
+                      )
+                    : null,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(4),
                 ),
@@ -403,10 +410,13 @@ class ComicTile extends StatelessWidget {
                         ],
                       ),
                     if (separateProgress)
-                      _ReadingProgressBadge(
-                        historyDescription,
-                        tooltip: state.historyTooltipDescription,
-                        compactDescription: state.historyCompactDescription,
+                      Flexible(
+                        fit: FlexFit.loose,
+                        child: _ReadingProgressBadge(
+                          historyDescription,
+                          tooltip: state.historyTooltipDescription,
+                          compactDescription: state.historyCompactDescription,
+                        ),
                       ),
                   ],
                 ),
@@ -418,16 +428,33 @@ class ComicTile extends StatelessWidget {
     );
   }
 
-  Widget buildImage(BuildContext context) {
-    var image = _findImageProvider(comic);
-    if (image == null) {
+  Widget buildImage(
+    BuildContext context, {
+    ImageProvider? image,
+    void Function(Object, StackTrace?)? onError,
+  }) {
+    final provider = image ?? _findImageProvider(comic);
+    if (provider == null) {
       return const SizedBox();
     }
-    return AnimatedImage(
-      image: image,
-      fit: BoxFit.cover,
-      width: double.infinity,
-      height: double.infinity,
+    final refresh =
+        _comicCoverRefreshResolver?.call(comic) ??
+        ComicTileCoverRefresh.metadata;
+    return ComicCoverImage(
+      sourceKey: comic.sourceKey,
+      id: comic.id,
+      url: comic.cover,
+      image: provider,
+      enabled: refresh != ComicTileCoverRefresh.disabled,
+      useListCover: refresh == ComicTileCoverRefresh.list,
+      builder: (image) => AnimatedImage(
+        image: image,
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
+        gaplessPlayback: true,
+        onError: onError,
+      ),
     );
   }
 
@@ -462,7 +489,9 @@ class ComicTile extends StatelessWidget {
           borderRadius: BorderRadius.circular(12),
           onTap: _onTap,
           onLongPress: enableLongPressed ? () => _onLongPressed(context) : null,
-          onSecondaryTapDown: (detail) => onSecondaryTap(detail, context),
+          onSecondaryTapDown: enableContextMenu
+              ? (detail) => onSecondaryTap(detail, context)
+              : null,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 24, 8),
             child: Row(
@@ -525,7 +554,9 @@ class ComicTile extends StatelessWidget {
           borderRadius: BorderRadius.circular(8),
           onTap: _onTap,
           onLongPress: enableLongPressed ? () => _onLongPressed(context) : null,
-          onSecondaryTapDown: (detail) => onSecondaryTap(detail, context),
+          onSecondaryTapDown: enableContextMenu
+              ? (detail) => onSecondaryTap(detail, context)
+              : null,
           child: Column(
             children: [
               Expanded(
@@ -657,7 +688,9 @@ class ComicTile extends StatelessWidget {
           borderRadius: BorderRadius.circular(8),
           onTap: _onTap,
           onLongPress: enableLongPressed ? () => _onLongPressed(context) : null,
-          onSecondaryTapDown: (detail) => onSecondaryTap(detail, context),
+          onSecondaryTapDown: enableContextMenu
+              ? (detail) => onSecondaryTap(detail, context)
+              : null,
           child: Padding(
             padding: compact
                 ? const EdgeInsets.fromLTRB(4, 5, 4, 4)
@@ -795,14 +828,18 @@ class _BlockComicDialogState extends SettingsSaveState<_BlockComicDialog> {
     if (!acceptsSettingsChanges ||
         savingSettings ||
         hasSettingsSaveError ||
+        _words.isEmpty ||
         !widget.ownerCurrent()) {
       return;
     }
-    final words = List<String>.unmodifiable(_words);
+    final rules = List<KeywordRule>.unmodifiable([
+      for (final word in _words)
+        KeywordRule.suggested(word, tag: widget.tags.contains(word)),
+    ]);
     final callback = widget.onBlocked;
     saveSetting(
       BlockedKeywordList.comics,
-      () => _settings.blockAll(BlockedKeywordList.comics, words),
+      () => _settings.blockRules(BlockedKeywordList.comics, rules),
       onSaved: () {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted ||
@@ -834,23 +871,36 @@ class _BlockComicDialogState extends SettingsSaveState<_BlockComicDialog> {
             absorbing: savingSettings || hasSettingsSaveError,
             child: ExcludeFocus(
               excluding: savingSettings || hasSettingsSaveError,
-              child: Wrap(
-                runSpacing: 8,
-                spacing: 8,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (final word in widget.words)
-                    OptionChip(
-                      text: widget.tags.contains(word)
-                          ? word.translateTagIfNeed
-                          : word,
-                      isSelected: _words.contains(word),
-                      onTap: () {
-                        if (savingSettings || hasSettingsSaveError) return;
-                        setState(() {
-                          if (!_words.remove(word)) _words.add(word);
-                        });
-                      },
-                    ),
+                  Text(
+                    'New tags use Exact tag; short English abbreviations use Whole word. Existing rules are kept. Edit rules in Keyword blocking.'
+                        .tl,
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    runSpacing: 8,
+                    spacing: 8,
+                    children: [
+                      for (final word in widget.words)
+                        if (word.trim().isNotEmpty)
+                          OptionChip(
+                            text: widget.tags.contains(word)
+                                ? word.translateTagIfNeed
+                                : word,
+                            isSelected: _words.contains(word),
+                            onTap: () {
+                              if (savingSettings || hasSettingsSaveError) {
+                                return;
+                              }
+                              setState(() {
+                                if (!_words.remove(word)) _words.add(word);
+                              });
+                            },
+                          ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -860,7 +910,9 @@ class _BlockComicDialogState extends SettingsSaveState<_BlockComicDialog> {
       actions: [
         settingsSaveStatus,
         FilledButton(
-          onPressed: savingSettings || hasSettingsSaveError ? null : _block,
+          onPressed: savingSettings || hasSettingsSaveError || _words.isEmpty
+              ? null
+              : _block,
           child: Text('Block'.tl),
         ),
       ],
@@ -892,15 +944,83 @@ class _ComicDescription extends StatelessWidget {
   final double? rating;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      LayoutBuilder(builder: _buildDescription);
+
+  Widget _buildDescription(BuildContext context, BoxConstraints constraints) {
     final displayTags = [
       for (final tag in tags ?? const <String>[])
         if (tag.removeAllBlank.isNotEmpty) tag.replaceAll('\n', ' '),
     ];
+    double textHeight(String value, TextStyle style, int lines) {
+      if (value.isEmpty) return 0;
+      final painter = TextPainter(
+        text: TextSpan(
+          text: value,
+          style: DefaultTextStyle.of(context).style.merge(style),
+        ),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: lines,
+      )..layout(maxWidth: constraints.maxWidth);
+      final height = painter.height;
+      painter.dispose();
+      return height;
+    }
+
+    const titleStyle = TextStyle(fontWeight: FontWeight.w500, fontSize: 14);
+    const descriptionStyle = TextStyle(fontSize: 12);
+    final lineHeight = textHeight('Mg', descriptionStyle, 1);
+    final badgeText = badge == null || badge!.isEmpty
+        ? null
+        : '${badge![0].toUpperCase()}${badge!.substring(1).toLowerCase()}';
+    final badgeHeight = badgeText == null
+        ? 0.0
+        : textHeight(badgeText, descriptionStyle, 1) + 8;
+    final minimumDescriptionHeight = description.isEmpty ? 0.0 : lineHeight;
+    final minimumFooterHeight = math.max(minimumDescriptionHeight, badgeHeight);
+    var titleLines = maxLines;
+    var titleHeight = textHeight(title.trim(), titleStyle, titleLines);
+    while (titleLines > 1 &&
+        titleHeight + 4 + minimumFooterHeight > constraints.maxHeight) {
+      titleLines--;
+      titleHeight = textHeight(title.trim(), titleStyle, titleLines);
+    }
+    final subtitleHeight = textHeight(
+      subtitle,
+      const TextStyle(fontSize: 10),
+      1,
+    );
+    final showSubtitle =
+        subtitle.isNotEmpty &&
+        titleHeight + subtitleHeight + 4 + minimumFooterHeight <=
+            constraints.maxHeight;
+    final gap = math.min(
+      4.0,
+      math.max(0.0, constraints.maxHeight - titleHeight),
+    );
+    final footerSpace = math.max(
+      0.0,
+      constraints.maxHeight -
+          titleHeight -
+          (showSubtitle ? subtitleHeight : 0) -
+          gap,
+    );
+    final showRating =
+        rating != null &&
+        footerSpace >=
+            math.max(minimumFooterHeight, minimumDescriptionHeight + 18);
+    final availableLines = footerSpace.isFinite && lineHeight > 0
+        ? ((footerSpace - (showRating ? 18 : 0)) / lineHeight).floor()
+        : 3;
+    final descriptionLines = description.isEmpty
+        ? 0
+        : math.max(0, math.min(availableLines, displayTags.isEmpty ? 3 : 2));
+    final showBadge = badgeText != null && footerSpace >= badgeHeight;
     Widget descriptionText = Text(
       description,
-      style: const TextStyle(fontSize: 12.0),
-      maxLines: displayTags.isEmpty ? 3 : 2,
+      style: descriptionStyle,
+      maxLines: math.max(1, descriptionLines),
       overflow: TextOverflow.ellipsis,
     );
     if (descriptionTooltip != null) {
@@ -919,14 +1039,17 @@ class _ComicDescription extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text(
-          title.trim(),
-          style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 14.0),
-          maxLines: maxLines,
-          overflow: TextOverflow.ellipsis,
-          softWrap: true,
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: constraints.maxHeight),
+          child: Text(
+            title.trim(),
+            style: titleStyle,
+            maxLines: titleLines,
+            overflow: TextOverflow.ellipsis,
+            softWrap: true,
+          ),
         ),
-        if (subtitle != "")
+        if (showSubtitle)
           Text(
             subtitle,
             style: TextStyle(
@@ -937,7 +1060,7 @@ class _ComicDescription extends StatelessWidget {
             softWrap: true,
             overflow: TextOverflow.ellipsis,
           ),
-        const SizedBox(height: 4),
+        SizedBox(height: gap),
         if (displayTags.isNotEmpty)
           Expanded(
             child: LayoutBuilder(
@@ -992,34 +1115,35 @@ class _ComicDescription extends StatelessWidget {
           )
         else
           const Spacer(),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (rating != null) StarRating(value: rating!, size: 18),
-                  descriptionText,
-                ],
-              ),
-            ),
-            if (badge != null)
-              Container(
-                padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.tertiaryContainer,
-                  borderRadius: const BorderRadius.all(Radius.circular(8)),
+        if (descriptionLines > 0 || showRating || showBadge)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (showRating) StarRating(value: rating!, size: 18),
+                    if (descriptionLines > 0) descriptionText,
+                  ],
                 ),
-                child: Center(
-                  child: Text(
-                    "${badge![0].toUpperCase()}${badge!.substring(1).toLowerCase()}",
-                    style: const TextStyle(fontSize: 12),
+              ),
+              if (showBadge)
+                Container(
+                  padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.tertiaryContainer,
+                    borderRadius: const BorderRadius.all(Radius.circular(8)),
+                  ),
+                  child: Center(
+                    child: Text(
+                      badgeText,
+                      style: const TextStyle(fontSize: 12),
+                    ),
                   ),
                 ),
-              ),
-          ],
-        ),
+            ],
+          ),
       ],
     );
   }
@@ -1129,13 +1253,16 @@ class _ReadingProgressBadge extends StatelessWidget {
             for (final line
                 in compactDescription?.split('\n') ??
                     [description.replaceAll('\n', ' ')])
-              Text(
-                line,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: context.colorScheme.onPrimaryContainer,
+              Flexible(
+                fit: FlexFit.loose,
+                child: Text(
+                  line,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: context.colorScheme.onPrimaryContainer,
+                  ),
                 ),
               ),
           ],
@@ -1167,17 +1294,28 @@ class SimpleComicTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    var image = _findImageProvider(comic);
+    final image = _findImageProvider(comic);
+    final refresh =
+        _comicCoverRefreshResolver?.call(comic) ??
+        ComicTileCoverRefresh.metadata;
 
     Widget child = image == null
         ? const SizedBox()
-        : AnimatedImage(
+        : ComicCoverImage(
+            sourceKey: comic.sourceKey,
+            id: comic.id,
+            url: comic.cover,
             image: image,
-            width: double.infinity,
-            height: double.infinity,
-            fit: BoxFit.cover,
-            filterQuality: FilterQuality.medium,
-            gaplessPlayback: gaplessPlayback,
+            enabled: refresh != ComicTileCoverRefresh.disabled,
+            useListCover: refresh == ComicTileCoverRefresh.list,
+            builder: (provider) => AnimatedImage(
+              image: provider,
+              width: double.infinity,
+              height: double.infinity,
+              fit: BoxFit.cover,
+              filterQuality: FilterQuality.medium,
+              gaplessPlayback: gaplessPlayback || !identical(provider, image),
+            ),
           );
 
     child = Container(
@@ -1233,16 +1371,7 @@ class SimpleComicTile extends StatelessWidget {
       borderRadius: 8,
       onTap:
           onTap ??
-          () {
-            _openComicPage(
-              context: context,
-              id: comic.id,
-              sourceKey: comic.sourceKey,
-              cover: comic.cover,
-              title: comic.title,
-              heroID: heroID,
-            );
-          },
+          () => openComicPage(context: context, comic: comic, heroID: heroID),
       child: child,
     );
 

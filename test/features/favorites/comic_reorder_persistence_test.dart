@@ -25,10 +25,10 @@ import 'package:venera_next/foundation/log.dart';
 import 'package:venera_next/foundation/selection_operation.dart';
 import 'package:venera_next/routing/app_navigation.dart';
 
-import '../../components/sidebar_presentation_test.dart'
+import '../../support/sidebar_test_support.dart'
     show pumpSidebar, settleSidebarWork;
 
-class _History extends Fake implements HistoryManager {
+class _History extends Fake with ChangeNotifier implements HistoryManager {
   @override
   History? find(String id, ComicType type) => null;
 }
@@ -211,7 +211,7 @@ void main() {
         tester
             .widgetList<MenuButton>(find.byType(MenuButton))
             .expand((menu) => menu.entries)
-            .singleWhere((entry) => entry.text == 'Reorder')
+            .singleWhere((entry) => entry.text == 'Reorder comics')
             .onClick();
         await pumpSidebar(tester);
         final editor = _saveOwner(tester);

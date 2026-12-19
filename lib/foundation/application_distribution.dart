@@ -4,7 +4,12 @@ abstract final class ApplicationDistribution {
     'VENERA_RELEASE_REPOSITORY',
     defaultValue: 'yanyi05/Venera-Next-yyya',
   );
-  static const releasesUrl = 'https://github.com/$repository/releases';
+  static const releaseIndexUrl = String.fromEnvironment(
+    'VENERA_RELEASE_INDEX_URL',
+    defaultValue: '',
+  );
+  static const repositoryUrl = 'https://github.com/$repository';
+  static const releasesUrl = '$repositoryUrl/releases';
   static const upstreamReleasesUrl =
       'https://github.com/CyrilPeng/Venera-Next/releases';
 }

@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -7,9 +8,15 @@ import 'package:venera_next/features/reader/reader_tap_scope.dart';
 import 'package:venera_next/features/reader/image_position.dart';
 import 'package:venera_next/features/reader/reader_image_masks.dart';
 import 'package:venera_next/foundation/context.dart';
+import 'package:venera_next/foundation/reader_border_crop.dart';
 import 'package:venera_next/foundation/translations.dart';
 import 'image_dimensions.dart';
 import 'auto_reading.dart';
+
+Size _stackedSize(Rect source, double center) => Size(
+  math.max(center - source.left, source.right - center),
+  source.height * 2,
+);
 
 class ComicImage extends StatefulWidget {
   /// Modified from flutter Image
@@ -36,11 +43,13 @@ class ComicImage extends StatefulWidget {
     this.splitWideImageInvert = false,
     this.showImageDimensions = false,
     this.maskAddress,
+    this.manualBorderCrop,
     Map<String, String>? headers,
     int? cacheWidth,
     int? cacheHeight,
     this.onInit,
     this.onDispose,
+    this.onLoadSettled,
   }) : image = ResizeImage.resizeIfNeeded(cacheWidth, cacheHeight, image),
        assert(cacheWidth == null || cacheWidth > 0),
        assert(cacheHeight == null || cacheHeight > 0);
@@ -82,10 +91,14 @@ class ComicImage extends StatefulWidget {
   final bool splitWideImageInvert;
   final bool showImageDimensions;
   final ReaderImageAddress? maskAddress;
+  final ReaderBorderInsets? manualBorderCrop;
 
   final void Function(State<ComicImage> state)? onInit;
 
   final void Function(State<ComicImage> state)? onDispose;
+
+  /// Called when a loading image receives its first frame or fails.
+  final VoidCallback? onLoadSettled;
 
   static void clear() => ComicImageState.clear();
 
@@ -121,6 +134,8 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   ImageStream? _imageStream;
   ImageInfo? _imageInfo;
   ImageChunkEvent? _loadingProgress;
+  ImageChunkEvent? _pendingProgress;
+  int? _progressFrame;
   bool _isListeningToStream = false;
   late bool _invertColors;
   int? _frameNumber;
@@ -160,12 +175,23 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _scrollAwareContext = DisposableBuildContext<State<ComicImage>>(this);
+    if (widget.maskAddress != null) {
+      ReaderImageMasks.changes.addListener(_onMasksChanged);
+    }
     widget.onInit?.call(this);
+  }
+
+  void _onMasksChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     assert(_imageStream != null);
+    if (widget.maskAddress != null) {
+      ReaderImageMasks.changes.removeListener(_onMasksChanged);
+    }
+    _cancelProgressUpdate();
     WidgetsBinding.instance.removeObserver(this);
     _stopListeningToStream();
     _completerHandle?.dispose();
@@ -192,6 +218,13 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(ComicImage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if ((oldWidget.maskAddress != null) != (widget.maskAddress != null)) {
+      if (widget.maskAddress != null) {
+        ReaderImageMasks.changes.addListener(_onMasksChanged);
+      } else {
+        ReaderImageMasks.changes.removeListener(_onMasksChanged);
+      }
+    }
     if (widget.image != oldWidget.image) {
       _resolveImage();
     }
@@ -251,9 +284,13 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         _handleImageFrame,
         onChunk: _handleImageChunk,
         onError: (Object error, StackTrace? stackTrace) {
+          final wasLoading =
+              autoReadingImageState == AutoReadingImageState.loading;
+          _cancelProgressUpdate();
           setState(() {
             _lastException = error;
           });
+          if (wasLoading) widget.onLoadSettled?.call();
         },
       );
     }
@@ -261,6 +298,8 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   }
 
   void _handleImageFrame(ImageInfo imageInfo, bool synchronousCall) {
+    final wasLoading = autoReadingImageState == AutoReadingImageState.loading;
+    _cancelProgressUpdate();
     setState(() {
       _replaceImage(info: imageInfo);
       _loadingProgress = null;
@@ -268,13 +307,29 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       _frameNumber = _frameNumber == null ? 0 : _frameNumber! + 1;
       _wasSynchronouslyLoaded = _wasSynchronouslyLoaded | synchronousCall;
     });
+    if (wasLoading) widget.onLoadSettled?.call();
   }
 
   void _handleImageChunk(ImageChunkEvent event) {
-    setState(() {
-      _loadingProgress = event;
-      _lastException = null;
+    _pendingProgress = event;
+    _progressFrame ??= SchedulerBinding.instance.scheduleFrameCallback((_) {
+      _progressFrame = null;
+      final progress = _pendingProgress;
+      _pendingProgress = null;
+      if (!mounted || progress == null) return;
+      setState(() {
+        _loadingProgress = progress;
+        _lastException = null;
+      });
     });
+  }
+
+  void _cancelProgressUpdate() {
+    if (_progressFrame case final frame?) {
+      SchedulerBinding.instance.cancelFrameCallbackWithId(frame);
+    }
+    _progressFrame = null;
+    _pendingProgress = null;
   }
 
   void _replaceImage({required ImageInfo? info}) {
@@ -292,6 +347,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     if (_imageStream?.key == newStream.key) {
       return;
     }
+    _cancelProgressUpdate();
 
     if (_isListeningToStream) {
       _imageStream!.removeListener(_getListener());
@@ -336,6 +392,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   /// to true, which create [ImageStreamCompleterHandle] to keep the completer
   /// alive and is compatible with the [TickerMode] being off.
   void _stopListeningToStream({bool keepStreamAlive = false}) {
+    _cancelProgressUpdate();
     if (!_isListeningToStream) {
       return;
     }
@@ -348,6 +405,22 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
     _imageStream!.removeListener(_getListener());
     _isListeningToStream = false;
+  }
+
+  Rect _sourceRect(Size imageSize) {
+    final maskAddress = widget.maskAddress;
+    if (maskAddress != null && ReaderImageMasks.read(maskAddress).isNotEmpty) {
+      return Offset.zero & imageSize;
+    }
+    if (widget.manualBorderCrop case final manual?) {
+      return Rect.fromLTRB(
+        imageSize.width * manual.left,
+        0,
+        imageSize.width * (1 - manual.right),
+        imageSize.height,
+      );
+    }
+    return Offset.zero & imageSize;
   }
 
   @override
@@ -373,6 +446,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
                   child: Listener(
                     onPointerDown: (details) {
                       ReaderTapScope.maybeOf(context)?.ignoreNextTap();
+                      _cancelProgressUpdate();
                       setState(() {
                         _loadingProgress = null;
                         _lastException = null;
@@ -414,9 +488,11 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
         Size? cacheSize = _cache[widget.image.hashCode];
         if (cacheSize != null) {
-          final displaySize = widget.splitWideImage
-              ? splitWideImageDisplaySize(cacheSize)
-              : cacheSize;
+          final source = _sourceRect(cacheSize);
+          final displaySize =
+              widget.splitWideImage && shouldSplitWideImage(cacheSize)
+              ? _stackedSize(source, cacheSize.width / 2)
+              : source.size;
           if (width == double.infinity) {
             width = constrains.maxWidth;
             height = width * displaySize.height / displaySize.width;
@@ -441,10 +517,11 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
           );
           final shouldSplit =
               widget.splitWideImage && shouldSplitWideImage(imageSize);
+          final sourceRect = _sourceRect(imageSize);
           // PhotoView can provide unbounded constraints; the overlay needs a finite box.
           final naturalSize = shouldSplit
-              ? splitWideImageDisplaySize(imageSize)
-              : imageSize;
+              ? _stackedSize(sourceRect, imageSize.width / 2)
+              : sourceRect.size;
           final layoutSize = constrains
               .constrainSizeAndAttemptToPreserveAspectRatio(
                 Size(
@@ -455,9 +532,12 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
           width = layoutSize.width;
           height = layoutSize.height;
           // build image
-          Widget result = shouldSplit
+          Widget result = shouldSplit || sourceRect != Offset.zero & imageSize
               ? _SplitWideImage(
                   image: _imageInfo!.image,
+                  sourceRect: sourceRect,
+                  split: shouldSplit,
+                  scale: _imageInfo!.scale,
                   width: width,
                   height: height,
                   color: widget.color,
@@ -503,6 +583,9 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
             );
           }
           final maskAddress = widget.maskAddress;
+          final masks = maskAddress == null
+              ? const <Rect>[]
+              : ReaderImageMasks.read(maskAddress);
           result = SizedBox(
             width: width,
             height: height,
@@ -510,30 +593,23 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
               fit: StackFit.expand,
               children: [
                 Center(child: result),
-                if (maskAddress != null)
-                  AnimatedBuilder(
-                    animation: ReaderImageMasks.changes,
-                    builder: (context, _) {
-                      final masks = ReaderImageMasks.read(maskAddress);
-                      if (masks.isEmpty) return const SizedBox.shrink();
-                      return IgnorePointer(
-                        child: CustomPaint(
-                          painter: _ReaderMaskPainter(
-                            imageSize: imageSize,
-                            rectangles: masks,
-                            color: ReaderImageMasks.readColor(maskAddress),
-                            fit: widget.fit ?? BoxFit.scaleDown,
-                            alignment: widget.alignment.resolve(
-                              Directionality.maybeOf(context),
-                            ),
-                            split: shouldSplit,
-                            splitInvert: widget.splitWideImageInvert,
-                            matchTextDirection: widget.matchTextDirection,
-                            textDirection: Directionality.maybeOf(context),
-                          ),
+                if (maskAddress != null && masks.isNotEmpty)
+                  IgnorePointer(
+                    child: CustomPaint(
+                      painter: _ReaderMaskPainter(
+                        imageSize: imageSize,
+                        rectangles: masks,
+                        color: ReaderImageMasks.readColor(maskAddress),
+                        fit: widget.fit ?? BoxFit.scaleDown,
+                        alignment: widget.alignment.resolve(
+                          Directionality.maybeOf(context),
                         ),
-                      );
-                    },
+                        split: shouldSplit,
+                        splitInvert: widget.splitWideImageInvert,
+                        matchTextDirection: widget.matchTextDirection,
+                        textDirection: Directionality.maybeOf(context),
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -684,6 +760,9 @@ class _ReaderMaskPainter extends CustomPainter {
 class _SplitWideImage extends StatelessWidget {
   const _SplitWideImage({
     required this.image,
+    required this.sourceRect,
+    required this.split,
+    required this.scale,
     required this.width,
     required this.height,
     required this.color,
@@ -699,6 +778,9 @@ class _SplitWideImage extends StatelessWidget {
   });
 
   final ui.Image image;
+  final Rect sourceRect;
+  final bool split;
+  final double scale;
 
   final double? width;
 
@@ -726,13 +808,19 @@ class _SplitWideImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final displaySize = split
+        ? _stackedSize(sourceRect, image.width / 2)
+        : sourceRect.size;
     Widget result = CustomPaint(
       size: Size(
-        width ?? image.width.toDouble() / 2,
-        height ?? image.height * 2,
+        width ?? displaySize.width / scale,
+        height ?? displaySize.height / scale,
       ),
       painter: _SplitWideImagePainter(
         image: image,
+        sourceRect: sourceRect,
+        split: split,
+        scale: scale,
         color: color,
         colorBlendMode: colorBlendMode,
         fit: fit,
@@ -755,6 +843,9 @@ class _SplitWideImage extends StatelessWidget {
 class _SplitWideImagePainter extends CustomPainter {
   const _SplitWideImagePainter({
     required this.image,
+    required this.sourceRect,
+    required this.split,
+    required this.scale,
     required this.color,
     required this.colorBlendMode,
     required this.fit,
@@ -768,6 +859,9 @@ class _SplitWideImagePainter extends CustomPainter {
   });
 
   final ui.Image image;
+  final Rect sourceRect;
+  final bool split;
+  final double scale;
 
   final Color? color;
 
@@ -793,17 +887,15 @@ class _SplitWideImagePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
 
-    final imageSize = Size(image.width.toDouble(), image.height.toDouble());
-    final displaySize = splitWideImageDisplaySize(imageSize);
+    final center = image.width / 2;
+    final sourceSize = split
+        ? _stackedSize(sourceRect, center)
+        : sourceRect.size;
+    final displaySize = sourceSize / scale;
     final fitted = applyBoxFit(fit ?? BoxFit.scaleDown, displaySize, size);
     final destination = alignment.inscribe(
       fitted.destination,
       Offset.zero & size,
-    );
-    final slices = splitWideImageSlices(
-      invert:
-          splitInvert ^
-          (matchTextDirection && textDirection == TextDirection.rtl),
     );
     final paint = Paint()
       ..isAntiAlias = isAntiAlias
@@ -816,17 +908,37 @@ class _SplitWideImagePainter extends CustomPainter {
       );
     }
 
-    for (final slice in slices) {
-      final source = Rect.fromLTWH(
-        imageSize.width * slice.sourceLeft,
-        0,
-        imageSize.width * slice.sourceWidth,
-        imageSize.height,
+    if (!split) {
+      final source = alignment.inscribe(fitted.source * scale, sourceRect);
+      final flip = matchTextDirection && textDirection == TextDirection.rtl;
+      canvas.save();
+      if (flip) {
+        canvas.translate(size.width, 0);
+        canvas.scale(-1, 1);
+      }
+      canvas.drawImageRect(image, source, destination, paint);
+      canvas.restore();
+      return;
+    }
+    for (final slice in splitWideImageSlices(
+      invert:
+          splitInvert ^
+          (matchTextDirection && textDirection == TextDirection.rtl),
+    )) {
+      final rightHalf = slice.sourceLeft > 0;
+      final source = Rect.fromLTRB(
+        rightHalf ? center : sourceRect.left,
+        sourceRect.top,
+        rightHalf ? sourceRect.right : center,
+        sourceRect.bottom,
       );
+      // Scale both halves alike even when the reader crops the outer margins
+      // differently. The seam still uses the original page's midpoint.
+      final width = destination.width * source.width / sourceSize.width;
       final target = Rect.fromLTWH(
-        destination.left,
+        destination.center.dx - width / 2,
         destination.top + destination.height * slice.displayTop,
-        destination.width,
+        width,
         destination.height * slice.displayHeight,
       );
       canvas.drawImageRect(image, source, target, paint);
@@ -836,6 +948,9 @@ class _SplitWideImagePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _SplitWideImagePainter oldDelegate) {
     return oldDelegate.image != image ||
+        oldDelegate.sourceRect != sourceRect ||
+        oldDelegate.split != split ||
+        oldDelegate.scale != scale ||
         oldDelegate.color != color ||
         oldDelegate.colorBlendMode != colorBlendMode ||
         oldDelegate.fit != fit ||

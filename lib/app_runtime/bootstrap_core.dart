@@ -26,7 +26,9 @@ import 'package:venera_next/network/cookie_jar.dart';
 import 'package:venera_next/features/sync/legacy_auto_sync_migration.dart';
 
 import 'core_bootstrap.dart';
+import 'application_update_completion.dart';
 import 'cache_settings.dart';
+import 'comic_covers.dart';
 import 'core_infrastructure.dart';
 import 'webdav_library.dart';
 
@@ -123,6 +125,7 @@ CoreBootstrap createCoreBootstrap({
         await SourceTransactionJournal.recover(App.dataPath);
         await const SourceDataStorage().recover(App.dataPath);
         await appdata.init();
+        await initializeApplicationUpdateBaseline();
       } finally {
         recoveryCleanup.close();
         cleanup.remove(recoveryCleanup);
@@ -146,6 +149,7 @@ CoreBootstrap createCoreBootstrap({
       await initializeCoreInfrastructure(
         directory: App.dataPath,
         services: [
+          HarmonyOS.logStorageCapabilities,
           HarmonyOS.initializeHttp,
           if (!App.isHarmonyOS)
             () => _optional('SAF worker', () => SAFTaskWorker().init()),
@@ -235,6 +239,8 @@ CoreBootstrap createCoreBootstrap({
       await _checkOldConfigs();
       final cache = CacheManager();
       registerProducer('cache', cache.dispose);
+      final covers = initializeComicCovers(cache);
+      registerProducer('comic covers', () => closeComicCovers(covers));
       final cacheSettings = CacheSettingsBinding(appdata.settings, cache);
       registerProducer('cache settings', cacheSettings.dispose);
       // The cache owns and drains this scan; UI startup need not await it.

@@ -1,4 +1,5 @@
 ﻿import argparse
+import json
 import os
 import re
 import sys
@@ -34,6 +35,32 @@ def extract_release_notes(tag: str) -> str:
     if not body:
         fail(f"CHANGELOG.md section for {tag} is empty")
     return body
+
+
+def validate_installation_guides() -> None:
+    try:
+        policy = json.loads(read_text(".github/harmonyos-next.json"))
+    except FileNotFoundError:
+        return
+    if (policy.get("guide_delivery") != "repository"
+            or policy.get("distribution") == "independent_beta"):
+        return
+    for language in ("zh", "en"):
+        path = f"doc/distribution/harmonyos-reader.{language}.md"
+        if not read_text(path).strip():
+            fail(f"Installation guide is empty: {path}")
+
+
+def validate_source_api_docs() -> None:
+    pending = re.compile(
+        r"(?:待|未)发布|\bunreleased\b|commit\s*测试包|\bcommit (?:test )?build\b", re.I
+    )
+    for name in ("comic_source", "js"):
+        for lang in ("zh", "en"):
+            path = f"doc/api/{name}.{lang}.md"
+            for number, line in enumerate(read_text(path).splitlines(), 1):
+                if pending.search(line):
+                    fail(f"{path}:{number}: review pending API wording before release: {line.strip()}")
 
 
 def validate_pubspec_version(tag: str) -> None:
@@ -121,9 +148,12 @@ def main() -> None:
     validate_pubspec_version(tag)
     validate_flutter_rust_bridge_lock()
     validate_windows_installer_metadata()
+    if not args.build_only and "-rc." not in tag:
+        validate_source_api_docs()
     notes = extract_release_notes(tag)
 
     if args.write_notes:
+        validate_installation_guides()
         Path(args.write_notes).write_text(notes + "\n", encoding="utf-8")
 
     kind = "Build" if args.build_only else "Release"

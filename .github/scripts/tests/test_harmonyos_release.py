@@ -1,5 +1,6 @@
 import contextlib
 import copy
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import io
 import json
@@ -16,6 +17,9 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / '.github/scripts'))
+sys.path.insert(0, str(ROOT / 'tool/harmonyos'))
+from test_app_labels import label_index, label_module
 SPEC = importlib.util.spec_from_file_location('harmonyos_release', ROOT / '.github/scripts/harmonyos_release.py')
 release = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release)
@@ -104,12 +108,21 @@ class Fixture:
         self.release_commit = commit(self.root)
         self.preview_next = True
 
-    def unified_mainline(self, *, release_enabled=False):
+    def unified_mainline(self, *, release_enabled=False, guide_delivery=None, runtime_acceptance=None,
+                         distribution=None, channel=None):
         self.next_candidate()
         for name in release.tracked(self.source, self.source_commit):
             write(self.root, name, release.blob(self.source, self.source_commit, name))
         self.next_pin = {'schema': 3, 'source_mode': 'release_commit',
                          'first_release_build': 245, 'release_enabled': release_enabled}
+        if guide_delivery is not None:
+            self.next_pin['guide_delivery'] = guide_delivery
+        if runtime_acceptance is not None:
+            self.next_pin['runtime_acceptance'] = runtime_acceptance
+        if distribution is not None:
+            self.next_pin['distribution'] = distribution
+        if channel is not None:
+            self.next_pin['channel'] = channel
         write(self.root, release.NEXT_PIN, json.dumps(self.next_pin))
         self.release_commit = commit(self.root)
         self.sync_mainline_source()
@@ -138,19 +151,21 @@ class Fixture:
         expected = self.context(tagged=tagged)
         next_candidate = expected['schema'] >= 2
         native_names = release.NEXT_NATIVE if next_candidate else release.NATIVE
-        names = release.asset_names(expected['version'])
+        names = release.asset_names(expected['version'], guide_delivery=expected.get('guide_delivery'))
         source_files = {
             name: release.sha256(release.blob(self.source, self.source_commit, name))
             for name in release.tracked(self.source, self.source_commit)
             if name in {'pubspec.yaml', 'pubspec.lock', 'CHANGELOG.md'}
             or name.startswith('assets/') or (name.startswith('lib/') and name.endswith('.dart'))
             or (next_candidate and (name == 'release.json' or name.startswith('packages/')))
+            or name == release.LABEL_SOURCE
         }
         native = bytearray(64)
         native[:6] = b'\x7fELF\x02\x01'
         struct.pack_into('<HH', native, 16, 3, 183)
         metadata = {
-            'purpose': 'full_reader_experiment', 'entrypoint': 'lib/main.dart',
+            'purpose': 'full_reader' if expected['channel'] == 'harmonyos' else 'full_reader_experiment',
+            'entrypoint': 'lib/main.dart',
             'signed': False, 'runtime_verified': False, 'reader_integrated': True,
             'source_commit': self.source_commit, 'release': release.public_context(expected),
             'source_files': source_files, 'bundle_name': release.BUNDLE,
@@ -183,6 +198,14 @@ class Fixture:
             release.ASSETS + 'CHANGELOG.md': expected['changelog'].encode(),
             **{'libs/arm64-v8a/' + name: bytes(native) for name in native_names | {'libapp.so', 'libflutter.so'}},
         }
+        if release.LABEL_SOURCE in source_files:
+            metadata.setdefault('app_label', release.APP_LABEL)
+            module = label_module()
+            module['app'].update(app)
+            module['module']['deviceTypes'] = ['phone', 'tablet']
+            members['module.json'] = json.dumps(module).encode()
+            members['resources.index'] = label_index()
+            members[release.METADATA] = json.dumps(metadata).encode()
         if next_candidate:
             members[release.ASSETS + release.NOTICE] = release.blob(self.source, self.source_commit, release.NOTICE_SOURCE)
         expected_assets = {name: release.sha256(members[release.ASSETS + name])
@@ -197,11 +220,15 @@ class Fixture:
         report = {'status': 'packaging_pass', 'signed': False, 'runtime_verified': False,
                   'reader_integrated': True, 'commit': self.source_commit, 'hap': names['hap'],
                   'build': metadata, 'expected_assets': expected_assets}
+        if release.LABEL_SOURCE in source_files:
+            report['packaged_app'] = {'app_label': release.APP_LABEL}
         if report_change:
             report_change(report)
         write(self.output, names['manifest'], json.dumps(report))
         self.refresh_package_digest(expected)
         for language in ('zh', 'en'):
+            if language not in names:
+                continue
             text = release.blob(self.source, self.source_commit, f'doc/distribution/harmonyos-reader.{language}.md').decode()
             for companion in ('zh', 'en'):
                 text = text.replace(f'harmonyos-reader.{companion}.md', f'harmonyos-install.{companion}.md')
@@ -209,7 +236,7 @@ class Fixture:
         return expected
 
     def refresh_package_digest(self, expected):
-        names = release.asset_names(expected['version'])
+        names = release.asset_names(expected['version'], guide_delivery=expected.get('guide_delivery'))
         hap = self.output / names['hap']
         report = json.loads((self.output / names['manifest']).read_text())
         report.update(bytes=hap.stat().st_size, sha256=release.sha256(hap.read_bytes()))
@@ -225,6 +252,272 @@ class HarmonyReleaseTests(unittest.TestCase):
 
     def verify(self, expected):
         return release.verify_bundle(self.fixture.output, expected, self.fixture.source)
+
+    def enable_label_policy(self):
+        fixture = self.fixture
+        fixture.unified_mainline()
+        write(fixture.root, release.LABEL_SOURCE, (ROOT / release.LABEL_SOURCE).read_bytes())
+        fixture.release_commit = commit(fixture.root)
+        fixture.sync_mainline_source()
+
+    def test_new_source_checks_compiled_launcher_labels_in_every_language(self):
+        self.enable_label_policy()
+        fixture = self.fixture
+        expected = fixture.bundle()
+        self.assertEqual(len(self.verify(expected)), 5)
+        for value in ('venera_next', 'VeneraNext (HarmonyOS Beta)'):
+            expected = fixture.bundle(members_change=lambda members: members.update(
+                {'resources.index': label_index(translated=value)}))
+            with self.subTest(label=value), self.assertRaisesRegex(ValueError, 'across languages'):
+                self.verify(expected)
+
+    def test_new_label_policy_cannot_be_skipped_by_removing_metadata_or_source_fingerprint(self):
+        self.enable_label_policy()
+        fixture = self.fixture
+        for mutate in (
+            lambda metadata: metadata.update(app_label=None),
+            lambda metadata: metadata.update(app_label='venera_next'),
+            lambda metadata: metadata['source_files'].pop(release.LABEL_SOURCE),
+            lambda metadata: metadata['source_files'].update({release.LABEL_SOURCE: '0' * 64}),
+        ):
+            expected = fixture.bundle(metadata_change=mutate)
+            with self.subTest(mutate=mutate), self.assertRaises(ValueError):
+                self.verify(expected)
+        expected = fixture.bundle(report_change=lambda report: report['packaged_app'].update(app_label='venera_next'))
+        with self.assertRaisesRegex(ValueError, 'Packaged native launcher'):
+            self.verify(expected)
+
+    def test_historical_assets_without_label_policy_remain_verifiable(self):
+        expected = self.fixture.bundle(members_change=lambda members: members.update(
+            {'resources.index': label_index(translated='venera_next')}))
+        self.assertEqual(len(self.verify(expected)), 5)
+
+    def test_repository_guides_keep_all_three_assets_required_locally_and_remotely(self):
+        fixture = self.fixture
+        fixture.unified_mainline(release_enabled=True, guide_delivery='repository')
+        fixture.preview_next = False
+        git(fixture.root, 'tag', '-a', 'v1.18.3', '-m', 'reviewed release')
+        expected = fixture.bundle(tagged=True)
+        self.assertEqual(expected['guide_delivery'], 'repository')
+        assets = self.verify(expected)
+        self.assertEqual(set(assets), {
+            'VeneraNext-1.18.3-harmonyos-arm64-unsigned.hap',
+            'harmonyos-manifest.json', 'harmonyos-SHA256SUMS',
+        })
+        remote = {'tag_name': 'v1.18.3', 'draft': True, 'prerelease': False,
+                  'assets': [{'name': name, 'size': item['bytes'],
+                              'digest': 'sha256:' + item['sha256'], 'state': 'uploaded'}
+                             for name, item in assets.items()]}
+        release.check_remote_release(remote, expected, assets, published=False)
+        release.check_remote_release(remote | {'draft': False}, expected, assets, published=True)
+        for name in assets:
+            with self.subTest(missing=name):
+                original = (fixture.output / name).read_bytes()
+                (fixture.output / name).unlink()
+                with self.assertRaisesRegex(ValueError, 'Missing or unexpected'):
+                    self.verify(expected)
+                write(fixture.output, name, original)
+                incomplete = remote | {'assets': [item for item in remote['assets'] if item['name'] != name]}
+                with self.assertRaisesRegex(ValueError, 'Unexpected or duplicated'):
+                    release.check_remote_release(incomplete, expected, assets, published=False)
+        write(fixture.output, 'harmonyos-install.zh.md', '# Unrequested duplicate guide\n')
+        with self.assertRaisesRegex(ValueError, 'Missing or unexpected'):
+            self.verify(expected)
+
+    def test_repository_guide_mode_still_requires_both_guides_in_exact_source(self):
+        fixture = self.fixture
+        fixture.unified_mainline(guide_delivery='repository')
+        write(fixture.root, 'doc/distribution/harmonyos-reader.en.md', ' \n')
+        fixture.release_commit = commit(fixture.root)
+        fixture.sync_mainline_source()
+        expected = fixture.bundle()
+        with self.assertRaisesRegex(ValueError, 'guide is empty'):
+            self.verify(expected)
+
+    def test_independent_beta_keeps_real_hap_audits_and_source_bound_config(self):
+        fixture = self.fixture
+        fixture.unified_mainline(release_enabled=True, guide_delivery='repository',
+                                 runtime_acceptance='stable_required', distribution='independent_beta')
+        fixture.preview_next = False
+        git(fixture.root, 'tag', '-a', 'v1.18.3', '-m', 'reviewed release')
+        expected = fixture.bundle(tagged=True)
+        self.assertEqual(expected['distribution'], 'independent_beta')
+        self.assertEqual(expected['source_commit'], fixture.release_commit)
+        self.assertEqual(len(self.verify(expected)), 3)
+        output = fixture.directory / 'github-output.txt'
+        arguments = ['harmonyos_release.py', 'config', '--root', str(fixture.root),
+                     '--github-output', str(output)]
+        with patch.dict(os.environ, fixture.environment(tagged=True)), patch.object(sys, 'argv', arguments), \
+                contextlib.redirect_stdout(io.StringIO()):
+            release.main()
+        self.assertIn('bundled_release=false', output.read_text())
+        arguments = ['harmonyos_release.py', 'verify', '--root', str(fixture.root),
+                     '--source-root', str(fixture.source), '--artifacts', str(fixture.output)]
+        with patch.dict(os.environ, fixture.environment(tagged=True)), patch.object(sys, 'argv', arguments), \
+                contextlib.redirect_stdout(io.StringIO()):
+            release.main()
+            fixture.bundle(tagged=True, metadata_change=lambda metadata: metadata['native_libraries'].pop('librhttp.so'))
+            with self.assertRaises(ValueError):
+                release.main()
+        for invalid in ('disabled', '', False, None):
+            with self.subTest(distribution=invalid):
+                write(fixture.root, release.NEXT_PIN, json.dumps(fixture.next_pin | {'distribution': invalid}))
+                with self.assertRaisesRegex(ValueError, 'Invalid immutable'):
+                    release.load_pin(fixture.root, next_candidate=True)
+
+    def test_independent_standard_release_rechecks_all_packages_without_a_device_claim(self):
+        fixture = self.fixture
+        fixture.unified_mainline(release_enabled=True, guide_delivery='repository',
+                                 runtime_acceptance='stable_required', distribution='independent_beta')
+        fixture.preview_next = False
+        git(fixture.root, 'tag', '-a', 'v1.18.3', '-m', 'reviewed release')
+        expected = fixture.context(tagged=True)
+        output = fixture.directory / 'outputs'
+        output.mkdir()
+        directory = output / 'harmonyos'
+        files = [output / name for name in ('android.apk', 'android-mobile-manifest.json', 'linux.deb')]
+        for path in files:
+            path.write_bytes(path.name.encode())
+        records = release.release_file_records(files)
+        remote = {'tag_name': expected['tag'], 'target_commitish': fixture.release_commit,
+                  'draft': True, 'prerelease': False, 'assets': [
+                      {'name': name, 'size': record['bytes'], 'state': 'uploaded',
+                       'digest': 'sha256:' + record['sha256']} for name, record in records.items()]}
+        self.assertEqual(release.publication_assets(directory, expected, fixture.source), {})
+        for published in (False, True):
+            current = remote | {'draft': not published}
+            with self.subTest(published=published), patch.object(release, 'read_remote_release', return_value=current), \
+                    contextlib.redirect_stdout(io.StringIO()) as stdout:
+                release.check_remote_release(current, expected, {}, published=published)
+                release.verify_standard_release_files(directory, expected, current)
+                self.assertTrue(release.check_runtime(expected, {}, published=published))
+                self.assertIn('without device acceptance claims', stdout.getvalue())
+        for changed in (
+            remote | {'target_commitish': '0' * 40},
+            remote | {'assets': remote['assets'] + [{'name': 'unexpected.HAP'}]},
+            remote | {'assets': remote['assets'] + [{'name': release.RUNTIME_REPORT}]},
+        ):
+            with self.subTest(remote=changed), self.assertRaises(ValueError):
+                release.check_remote_release(changed, expected, {}, published=False)
+        for changed in (
+            remote | {'assets': remote['assets'][1:]},
+            remote | {'assets': remote['assets'] + [remote['assets'][0]]},
+            remote | {'assets': [remote['assets'][0] | {'digest': 'sha256:' + '0' * 64}, *remote['assets'][1:]]},
+            remote | {'assets': [remote['assets'][0] | {'state': 'new'}, *remote['assets'][1:]]},
+        ):
+            with self.subTest(remote=changed), self.assertRaises(ValueError):
+                release.verify_standard_release_files(directory, expected, changed)
+        files[0].write_bytes(b'tampered package')
+        with self.assertRaisesRegex(ValueError, 'package differs'):
+            release.verify_standard_release_files(directory, expected, remote)
+        write(directory, 'harmonyos-manifest.json', '{}')
+        with self.assertRaisesRegex(ValueError, 'outside the standard release'):
+            release.publication_assets(directory, expected, fixture.source)
+        notes = fixture.directory / 'notes.md'
+        notes.write_text('Stable release notes', encoding='utf-8')
+        hap = output / 'unexpected.hap'
+        hap.write_bytes(b'beta')
+        with patch.object(release, 'gh') as github, self.assertRaisesRegex(ValueError, 'cannot enter'):
+            release.prepare_draft(expected, [hap], notes)
+        github.assert_not_called()
+
+    def test_unknown_guide_modes_cannot_relax_release_validation(self):
+        fixture = self.fixture
+        fixture.unified_mainline()
+        for value in ('disabled', 'assets', '', False, None):
+            with self.subTest(value=value):
+                write(fixture.root, release.NEXT_PIN, json.dumps(fixture.next_pin | {'guide_delivery': value}))
+                with self.assertRaisesRegex(ValueError, 'Invalid immutable'):
+                    release.load_pin(fixture.root, next_candidate=True)
+
+    def test_required_runtime_acceptance_is_bound_to_the_committed_context_and_hap(self):
+        fixture = self.fixture
+        fixture.unified_mainline(runtime_acceptance='required')
+        expected = fixture.bundle()
+        self.assertEqual(expected['runtime_acceptance'], 'required')
+        self.verify(expected)
+        manifest = json.loads((fixture.output / 'harmonyos-manifest.json').read_text())
+        template = release.runtime_template(manifest)
+        self.assertEqual(template['source_commit'], fixture.source_commit)
+        self.assertEqual(template['hap_sha256'], manifest['sha256'])
+        self.assertTrue(all(item['status'] == 'not_run' for item in template['checks'].values()))
+        for invalid in ('disabled', '', False, None):
+            with self.subTest(invalid=invalid):
+                write(fixture.root, release.NEXT_PIN, json.dumps(fixture.next_pin | {'runtime_acceptance': invalid}))
+                with self.assertRaisesRegex(ValueError, 'Invalid immutable'):
+                    release.load_pin(fixture.root, next_candidate=True)
+
+    def test_stable_runtime_policy_is_bound_to_the_committed_context_and_hap(self):
+        fixture = self.fixture
+        fixture.unified_mainline(runtime_acceptance='stable_required')
+        expected = fixture.bundle()
+        self.assertEqual(expected['runtime_acceptance'], 'stable_required')
+        self.verify(expected)
+        manifest = json.loads((fixture.output / 'harmonyos-manifest.json').read_text())
+        self.assertEqual(manifest['build']['release']['runtime_acceptance'], 'stable_required')
+        self.assertFalse(manifest['runtime_verified'])
+
+    def test_optional_runtime_policy_is_bound_to_the_committed_context_and_unsigned_hap(self):
+        fixture = self.fixture
+        fixture.unified_mainline(runtime_acceptance='optional')
+        expected = fixture.bundle()
+        self.assertEqual(expected['runtime_acceptance'], 'optional')
+        self.verify(expected)
+        manifest = json.loads((fixture.output / 'harmonyos-manifest.json').read_text())
+        self.assertEqual(manifest['build']['release']['runtime_acceptance'], 'optional')
+        self.assertFalse(manifest['runtime_verified'])
+        self.assertFalse(manifest['signed'])
+        template = release.runtime_template(manifest)
+        self.assertTrue(all(item['status'] == 'not_run' for item in template['checks'].values()))
+
+    def test_official_bundled_hap_uses_its_committed_channel_without_device_claims(self):
+        fixture = self.fixture
+        fixture.unified_mainline(release_enabled=True, guide_delivery='repository',
+                                 runtime_acceptance='optional', distribution='bundled', channel='harmonyos')
+        fixture.preview_next = False
+        git(fixture.root, 'tag', '-a', 'v1.18.3', '-m', 'official release')
+        expected = fixture.bundle(tagged=True)
+        self.verify(expected)
+        self.assertTrue(release.bundles_harmonyos(expected))
+        self.assertEqual(expected['channel'], 'harmonyos')
+        self.assertFalse(release.runtime_report_required(expected))
+        manifest = json.loads((fixture.output / 'harmonyos-manifest.json').read_text())
+        self.assertEqual(manifest['build']['purpose'], 'full_reader')
+        self.assertEqual(manifest['build']['release']['channel'], 'harmonyos')
+        self.assertEqual({path.name for path in fixture.output.iterdir()}, {
+            'VeneraNext-1.18.3-harmonyos-arm64-unsigned.hap',
+            'harmonyos-manifest.json', 'harmonyos-SHA256SUMS'})
+        self.assertFalse(manifest['signed'])
+        self.assertFalse(manifest['runtime_verified'])
+        with zipfile.ZipFile(fixture.output / manifest['hap'], 'a') as archive:
+            archive.writestr('libs/arm64-v8a/libunexpected.so', b'unreviewed library')
+        fixture.refresh_package_digest(expected)
+        with self.assertRaisesRegex(ValueError, 'native libraries'):
+            self.verify(expected)
+
+    def test_official_channel_rejects_unknown_or_independent_policy_and_source_drift(self):
+        fixture = self.fixture
+        fixture.unified_mainline(distribution='bundled', channel='harmonyos')
+        for change in ({'channel': 'harmonyos-beta'}, {'channel': 'stable'}, {'channel': False},
+                       {'channel': None}, {'distribution': 'independent_beta'}, {'schema': 2}):
+            with self.subTest(change=change):
+                write(fixture.root, release.NEXT_PIN, json.dumps(fixture.next_pin | change))
+                with self.assertRaisesRegex(ValueError, 'Invalid immutable'):
+                    release.load_pin(fixture.root, next_candidate=True)
+        write(fixture.root, release.NEXT_PIN, json.dumps({
+            key: value for key, value in fixture.next_pin.items() if key != 'channel'}))
+        with self.assertRaisesRegex(ValueError, 'uncommitted'):
+            fixture.context()
+
+    def test_historical_bundled_config_keeps_its_original_beta_channel_and_metadata(self):
+        fixture = self.fixture
+        fixture.unified_mainline(distribution='bundled', runtime_acceptance='stable_required')
+        expected = fixture.bundle()
+        self.verify(expected)
+        self.assertEqual(expected['channel'], 'harmonyos-beta')
+        manifest = json.loads((fixture.output / 'harmonyos-manifest.json').read_text())
+        self.assertEqual(manifest['build']['purpose'], 'full_reader_experiment')
+        self.assertEqual(expected['runtime_acceptance'], 'stable_required')
 
     def test_release_only_changes_preserve_a_common_immutable_baseline(self):
         fixture = self.fixture
@@ -699,34 +992,6 @@ class HarmonyReleaseTests(unittest.TestCase):
             with self.subTest(mutate=mutate), self.assertRaises(ValueError):
                 release.check_remote_release(damaged, expected, assets, published=False)
 
-    def test_workflow_requires_hap_and_draft_verification_before_publishing(self):
-        workflow = (ROOT / '.github/workflows/main.yml').read_text(encoding='utf-8')
-        self.assertIn('needs: [Release_Metadata, Quality, Build, HarmonyOS]', workflow)
-        harmony_job = workflow.split('\n  HarmonyOS:\n', 1)[1].split('\n  Release:\n', 1)[0]
-        self.assertIn('needs: [Release_Metadata, Quality]', harmony_job)
-        self.assertIn('uses: ./.github/workflows/harmonyos-release.yml', harmony_job)
-        self.assertNotRegex(harmony_job, r'(?m)^    (?:if|continue-on-error):')
-        self.assertIn('outputs/harmonyos/*', workflow)
-        publish_job = workflow.split('\n  Release:\n', 1)[1]
-        self.assertIn('working-directory: release-source', publish_job)
-        self.assertIn('path: release-source', publish_job)
-        self.assertIn('path: harmonyos-source', publish_job)
-        self.assertIn('--write-notes ../release_notes.md', publish_job)
-        self.assertIn('--source-root ../harmonyos-source --artifacts ../outputs/harmonyos', publish_job)
-        self.assertIn('verify-release --directory ../outputs', publish_job)
-        self.assertIn('--notes-file ../release_notes.md', publish_job)
-        self.assertIn('--verify-tag', workflow)
-        self.assertIn('--target "${GITHUB_SHA}"', publish_job)
-        self.assertLess(workflow.index('verify-draft'), workflow.index('--draft=false'))
-        self.assertGreater(workflow.index('verify-published'), workflow.index('--draft=false'))
-        hap = (ROOT / '.github/workflows/harmonyos-release.yml').read_text(encoding='utf-8')
-        self.assertIn('ref: ${{ steps.pin.outputs.source_commit }}', hap)
-        self.assertIn('fetch-depth: 0', hap)
-        self.assertIn('if-no-files-found: error', hap)
-        self.assertNotIn('continue-on-error', hap)
-        self.assertNotIn('contents: write', hap)
-        self.assertNotIn('secrets: inherit', hap)
-        self.assertNotIn('gh issue', workflow + hap)
 
 
 class HarmonyRemoteReleaseTests(unittest.TestCase):
@@ -786,6 +1051,402 @@ class HarmonyRemoteReleaseTests(unittest.TestCase):
         with patch.object(release, 'gh', return_value=json.dumps(remote)) as github:
             self.assertEqual(release.read_remote_release(self.expected['tag'], published=True), remote)
         github.assert_called_once_with('api', f"repos/{release.REPOSITORY}/releases/tags/{self.expected['tag']}")
+
+    def test_draft_preparation_can_distinguish_absence_from_a_published_or_duplicate_release(self):
+        with patch.object(release, 'gh', return_value=json.dumps([[]])):
+            self.assertIsNone(release.read_remote_release(self.expected['tag'], published=False, allow_missing=True))
+        for pages in ([[self.remote | {'draft': False}]], [[self.remote, self.remote]]):
+            with self.subTest(pages=pages), patch.object(release, 'gh', return_value=json.dumps(pages)), \
+                    self.assertRaises(ValueError):
+                release.read_remote_release(self.expected['tag'], published=False, allow_missing=True)
+
+
+class HarmonyRuntimeAcceptanceTests(unittest.TestCase):
+    def setUp(self):
+        self.expected = {'schema': 3, 'version': '1.18.4', 'build': 250, 'tag': 'v1.18.4',
+                         'source_commit': 'a' * 40, 'release_commit': 'a' * 40,
+                         'preview': False, 'tagged': True, 'guide_delivery': 'repository',
+                         'runtime_acceptance': 'required'}
+        self.assets = {name: {'bytes': 2, 'sha256': 'd' * 64}
+                       for name in release.asset_names('1.18.4', guide_delivery='repository').values()}
+        self.remote = {'id': 123, 'tag_name': 'v1.18.4', 'draft': True, 'prerelease': False,
+                       'assets': [{'name': name, 'size': record['bytes'], 'state': 'uploaded',
+                                   'digest': 'sha256:' + record['sha256']}
+                                  for name, record in self.assets.items()]}
+        self.manifest = {'status': 'packaging_pass', 'signed': False, 'runtime_verified': False,
+                         'reader_integrated': True, 'commit': 'a' * 40,
+                         'hap': release.asset_names('1.18.4')['hap'], 'bytes': 2, 'sha256': 'd' * 64,
+                         'build': {'release': self.expected}}
+        self.report = release.runtime_template(self.manifest)
+        self.now = datetime.now(timezone.utc)
+        self.report.update(device_model='MatePad mini', os_version='HarmonyOS 7.0 API 26',
+                           tested_at=self.now.isoformat())
+        for item in self.report['checks'].values():
+            item.update(status='pass', detail='Tested the described workflow on the recorded native HAP device.')
+        self.report['checks']['directory_import'].update(
+            status='unsupported', detail='Folder picker is absent; multi-archive import passed and the UI explains the limit.')
+
+    def report_asset(self, report=None):
+        raw = json.dumps(report if report is not None else self.report, ensure_ascii=False)
+        data = raw.encode('utf-8')
+        asset = {'name': release.RUNTIME_REPORT, 'id': 456, 'state': 'uploaded', 'size': len(data),
+                 'digest': 'sha256:' + release.sha256(data), 'uploader': {'login': 'CyrilPeng', 'type': 'User'}}
+        return raw, asset
+
+    def select_version(self, version, policy):
+        self.expected.update(version=version, tag='v' + version, runtime_acceptance=policy)
+        self.assets = {name: {'bytes': 2, 'sha256': 'd' * 64}
+                       for name in release.asset_names(version, guide_delivery='repository').values()}
+        self.remote.update(tag_name='v' + version, prerelease='-' in version, assets=[
+            {'name': name, 'size': record['bytes'], 'state': 'uploaded', 'digest': 'sha256:' + record['sha256']}
+            for name, record in self.assets.items()])
+        self.manifest['hap'] = release.asset_names(version)['hap']
+        self.report['version'] = version
+
+    def test_stable_required_prerelease_can_publish_for_testing_without_claiming_device_acceptance(self):
+        self.select_version('1.18.4-rc.1', 'stable_required')
+        for published in (False, True):
+            remote = self.remote | {'draft': not published}
+            with self.subTest(published=published), patch.object(release, 'read_remote_release', return_value=remote), \
+                    patch.object(release, 'gh') as github, contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertTrue(release.check_runtime(self.expected, self.assets, published=published))
+                self.assertIn('native-device acceptance remains pending', output.getvalue())
+                github.assert_not_called()
+        self.assertFalse(self.manifest['runtime_verified'])
+        self.assertFalse(self.manifest['signed'])
+
+    def test_optional_stable_and_prerelease_are_ready_without_a_report_in_drafts_and_public_releases(self):
+        for version in ('1.18.4', '1.18.4-rc.1'):
+            self.select_version(version, 'optional')
+            for published in (False, True):
+                remote = self.remote | {'draft': not published}
+                for allow_pending in (False, True):
+                    with self.subTest(version=version, published=published, allow_pending=allow_pending), \
+                            patch.object(release, 'read_remote_release', return_value=remote), \
+                            patch.object(release, 'gh') as github, contextlib.redirect_stdout(io.StringIO()) as output:
+                        self.assertTrue(release.check_runtime(self.expected, self.assets,
+                                                             allow_pending=allow_pending, published=published))
+                        release.check_draft_files(remote, self.expected, self.assets)
+                        self.assertIn('report is optional; publication may proceed', output.getvalue())
+                        self.assertIn('native-device acceptance remains pending', output.getvalue())
+                        github.assert_not_called()
+        self.assertFalse(self.manifest['runtime_verified'])
+        self.assertFalse(self.manifest['signed'])
+
+    def test_stable_required_stable_and_legacy_required_prerelease_still_need_acceptance(self):
+        for version, policy in (('1.18.4', 'stable_required'), ('1.18.4-rc.1', 'required')):
+            self.select_version(version, policy)
+            with self.subTest(version=version, policy=policy), \
+                    patch.object(release, 'read_remote_release', return_value=self.remote), \
+                    patch.object(release, 'gh') as github, contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(release.check_runtime(self.expected, self.assets, allow_pending=True))
+                with self.assertRaisesRegex(ValueError, 'publication is blocked'):
+                    release.check_runtime(self.expected, self.assets)
+                github.assert_not_called()
+            with patch.object(release, 'read_remote_release', return_value=self.remote | {'draft': False}), \
+                    self.assertRaisesRegex(ValueError, 'missing its required'):
+                release.check_runtime(self.expected, self.assets, allow_pending=True, published=True)
+
+    def test_non_required_report_policies_keep_source_channel_and_asset_checks(self):
+        for version, policy in (('1.18.4', 'optional'), ('1.18.4-rc.1', 'optional'),
+                                ('1.18.4-rc.1', 'stable_required')):
+            self.select_version(version, policy)
+            invalid_releases = (
+                self.remote | {'tag_name': 'v1.18.3'},
+                self.remote | {'prerelease': not self.remote['prerelease']},
+                self.remote | {'assets': self.remote['assets'][1:]},
+                self.remote | {'assets': [self.remote['assets'][0] | {'digest': 'sha256:' + '0' * 64},
+                                         *self.remote['assets'][1:]]},
+            )
+            for remote in invalid_releases:
+                with self.subTest(version=version, policy=policy, remote=remote), \
+                        patch.object(release, 'read_remote_release', return_value=remote), self.assertRaises(ValueError):
+                    release.check_runtime(self.expected, self.assets, allow_pending=True)
+            for change in ({'tagged': False}, {'preview': True}, {'runtime_acceptance': 'disabled'}):
+                with self.subTest(version=version, policy=policy, change=change), \
+                        patch.object(release, 'read_remote_release', return_value=self.remote), self.assertRaises(ValueError):
+                    release.check_runtime(self.expected | change, self.assets, allow_pending=True)
+
+    def test_non_required_report_policies_validate_attached_reports_and_reject_wrong_or_failed_results(self):
+        for version, policy in (('1.18.4', 'optional'), ('1.18.4-rc.1', 'optional'),
+                                ('1.18.4-rc.1', 'stable_required')):
+            self.select_version(version, policy)
+            for published in (False, True):
+                for result in ('pass', 'wrong_source', 'wrong_hap', 'failed', 'not_run'):
+                    report = copy.deepcopy(self.report)
+                    if result == 'wrong_source':
+                        report['source_commit'] = 'b' * 40
+                    elif result == 'wrong_hap':
+                        report['hap_sha256'] = '0' * 64
+                    elif result != 'pass':
+                        report['checks']['startup']['status'] = result
+                    raw, asset = self.report_asset(report)
+                    remote = self.remote | {'draft': not published, 'assets': [*self.remote['assets'], asset]}
+                    with self.subTest(version=version, policy=policy, published=published, result=result), \
+                            patch.object(release, 'read_remote_release', return_value=remote), \
+                            patch.object(release, 'gh', side_effect=[json.dumps({'permission': 'write'}), raw]), \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        if result == 'pass':
+                            self.assertTrue(release.check_runtime(self.expected, self.assets, published=published))
+                        else:
+                            with self.assertRaises(ValueError):
+                                release.check_runtime(self.expected, self.assets, allow_pending=True, published=published)
+
+    def test_non_required_report_policies_mark_cli_publication_ready_without_pending_draft_instructions(self):
+        for version, policy in (('1.18.4', 'optional'), ('1.18.4-rc.1', 'optional'),
+                                ('1.18.4-rc.1', 'stable_required')):
+            self.select_version(version, policy)
+            with self.subTest(version=version, policy=policy), tempfile.TemporaryDirectory() as temporary:
+                output = Path(temporary) / 'github-output'
+                summary = Path(temporary) / 'summary.md'
+                argv = ['harmonyos_release.py', 'verify-runtime', '--source-root', str(ROOT), '--artifacts', 'unused',
+                        '--allow-pending', '--github-output', str(output)]
+                with patch.object(sys, 'argv', argv), patch.object(release, 'context', return_value=self.expected), \
+                        patch.object(release, 'verify_bundle', return_value=self.assets), \
+                        patch.object(release, 'read_remote_release', return_value=self.remote), \
+                        patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': str(summary)}), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    release.main()
+                self.assertEqual(output.read_text(encoding='utf-8'), 'ready=true\n')
+                self.assertFalse(summary.exists())
+
+    def test_a_template_cannot_claim_device_success_and_needs_a_real_build_manifest(self):
+        template = release.runtime_template(self.manifest)
+        self.assertEqual(template['tested_at'], '')
+        with self.assertRaises(ValueError):
+            release.validate_runtime_report(template, self.expected, self.assets, now=self.now)
+        for change in ({'runtime_verified': True}, {'signed': True}, {'commit': 'b' * 40},
+                       {'sha256': 'short'}, {'hap': 'probe.hap'}, {'bytes': False}, {'build': {}}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'audited'):
+                release.runtime_template(self.manifest | change)
+
+    def test_acceptance_requires_exact_source_version_build_and_original_hap(self):
+        self.assertEqual(release.validate_runtime_report(self.report, self.expected, self.assets, now=self.now), self.report)
+        for change in ({'source_commit': 'b' * 40}, {'version': '1.18.3'}, {'build': 249}, {'build': True},
+                       {'schema': True}, {'hap_sha256': '0' * 64}, {'extra': 'unreviewed'}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'exact source'):
+                release.validate_runtime_report(self.report | change, self.expected, self.assets, now=self.now)
+
+    def test_real_device_os_and_timezone_qualified_time_are_required(self):
+        for field in ('device_model', 'os_version'):
+            for invalid in ('', ' ', 'unknown', 'todo', None, []):
+                with self.subTest(field=field, invalid=invalid), self.assertRaisesRegex(ValueError, 'device and OS'):
+                    release.validate_runtime_report(self.report | {field: invalid}, self.expected, self.assets, now=self.now)
+        for invalid in ('', 'not_run', None, self.now.replace(tzinfo=None).isoformat(),
+                        (self.now + timedelta(days=1)).isoformat()):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'time|future'):
+                release.validate_runtime_report(self.report | {'tested_at': invalid}, self.expected, self.assets, now=self.now)
+
+    def test_every_workflow_needs_a_result_and_only_directory_import_can_be_unsupported(self):
+        for name in release.RUNTIME_CHECKS:
+            for result in ({'status': 'not_run', 'detail': 'Not tested'}, {'status': 'failed', 'detail': 'Actual failure'},
+                           {'status': [], 'detail': 'Malformed status'}, {'status': 'pass', 'detail': ''},
+                           {'status': 'pass', 'detail': 'pending'}):
+                report = copy.deepcopy(self.report)
+                report['checks'][name] = result
+                with self.subTest(name=name, result=result), self.assertRaisesRegex(ValueError, name):
+                    release.validate_runtime_report(report, self.expected, self.assets, now=self.now)
+            report = copy.deepcopy(self.report)
+            report['checks'][name]['status'] = 'unsupported'
+            if name == 'directory_import':
+                release.validate_runtime_report(report, self.expected, self.assets, now=self.now)
+            else:
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                    release.validate_runtime_report(report, self.expected, self.assets, now=self.now)
+        for checks in ({}, self.report['checks'] | {'unreviewed': {'status': 'pass', 'detail': 'Extra'}}):
+            with self.assertRaisesRegex(ValueError, 'every required'):
+                release.validate_runtime_report(self.report | {'checks': checks}, self.expected, self.assets, now=self.now)
+
+    def test_missing_acceptance_keeps_only_a_draft_pending_without_requesting_or_fabricating_success(self):
+        with patch.object(release, 'read_remote_release', return_value=self.remote), \
+                patch.object(release, 'gh') as github, contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(release.check_runtime(self.expected, self.assets, allow_pending=True))
+            with self.assertRaisesRegex(ValueError, 'publication is blocked'):
+                release.check_runtime(self.expected, self.assets)
+            github.assert_not_called()
+        with patch.object(release, 'read_remote_release', return_value=self.remote | {'draft': False}), \
+                self.assertRaisesRegex(ValueError, 'missing its required'):
+            release.check_runtime(self.expected, self.assets, allow_pending=True, published=True)
+        with patch.object(release, 'read_remote_release') as lookup:
+            legacy = {key: value for key, value in self.expected.items() if key != 'runtime_acceptance'}
+            self.assertTrue(release.check_runtime(legacy, self.assets))
+            lookup.assert_not_called()
+
+    def test_only_maintainer_reviewed_original_report_bytes_are_accepted(self):
+        self.report['checks']['startup']['detail'] = '真机冷启动通过，进入漫画列表。'
+        raw, asset = self.report_asset()
+        remote = self.remote | {'assets': [*self.remote['assets'], asset]}
+        for policy in ('optional', 'required'):
+            expected = self.expected | {'runtime_acceptance': policy}
+            for permission in ('admin', 'maintain', 'write', 'read', 'none'):
+                with self.subTest(policy=policy, permission=permission), \
+                        patch.object(release, 'read_remote_release', return_value=remote), \
+                        patch.object(release, 'gh', side_effect=[json.dumps({'permission': permission}), raw]) as github, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    if permission in {'admin', 'maintain', 'write'}:
+                        self.assertTrue(release.check_runtime(expected, self.assets))
+                        self.assertEqual(github.call_args_list[-1].args,
+                                         ('api', f'repos/{release.REPOSITORY}/releases/assets/456', '-H', 'Accept: application/octet-stream'))
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'repository maintainer'):
+                            release.check_runtime(expected, self.assets, allow_pending=True)
+                        self.assertEqual(github.call_count, 1)
+
+    def test_optional_report_rejects_duplicate_and_untrusted_uploads(self):
+        self.select_version('1.18.4', 'optional')
+        _, asset = self.report_asset()
+        bad_reports = ([asset, asset], [asset | {'state': 'starter'}], [asset | {'size': 0}],
+                       [asset | {'uploader': {'login': 'github-actions[bot]', 'type': 'Bot'}}])
+        for reports in bad_reports:
+            remote = self.remote | {'assets': [*self.remote['assets'], *reports]}
+            with self.subTest(reports=reports), patch.object(release, 'read_remote_release', return_value=remote), \
+                    patch.object(release, 'gh') as github, self.assertRaises(ValueError):
+                release.check_runtime(self.expected, self.assets, allow_pending=True)
+            github.assert_not_called()
+
+    def test_duplicate_malformed_changed_or_failed_reports_never_become_pending_success(self):
+        raw, asset = self.report_asset()
+        for change in ({'state': 'starter'}, {'id': True}, {'size': 0}, {'size': 65537},
+                       {'uploader': {'login': 'github-actions[bot]', 'type': 'Bot'}}, {'uploader': None}):
+            remote = self.remote | {'assets': [*self.remote['assets'], asset | change]}
+            with self.subTest(change=change), patch.object(release, 'read_remote_release', return_value=remote), \
+                    patch.object(release, 'gh') as github, self.assertRaises(ValueError):
+                release.check_runtime(self.expected, self.assets, allow_pending=True)
+            github.assert_not_called()
+        duplicate = self.remote | {'assets': [*self.remote['assets'], asset, asset]}
+        with patch.object(release, 'read_remote_release', return_value=duplicate), self.assertRaisesRegex(ValueError, 'duplicated'):
+            release.check_runtime(self.expected, self.assets, allow_pending=True)
+        for change in ({'size': asset['size'] - 1}, {'digest': 'sha256:' + '0' * 64}):
+            remote = self.remote | {'assets': [*self.remote['assets'], asset | change]}
+            with self.subTest(change=change), patch.object(release, 'read_remote_release', return_value=remote), \
+                    patch.object(release, 'gh', side_effect=[json.dumps({'permission': 'write'}), raw]), \
+                    self.assertRaisesRegex(ValueError, 'size or SHA-256'):
+                release.check_runtime(self.expected, self.assets, allow_pending=True)
+        failed = copy.deepcopy(self.report)
+        failed['checks']['same_key_upgrade']['status'] = 'failed'
+        failed_raw, failed_asset = self.report_asset(failed)
+        remote = self.remote | {'assets': [*self.remote['assets'], failed_asset]}
+        with patch.object(release, 'read_remote_release', return_value=remote), \
+                patch.object(release, 'gh', side_effect=[json.dumps({'permission': 'write'}), failed_raw]), \
+                self.assertRaisesRegex(ValueError, 'same_key_upgrade'):
+            release.check_runtime(self.expected, self.assets, allow_pending=True)
+
+    def test_cli_writes_pending_output_and_summary_without_publishing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output, summary = Path(temporary) / 'output.txt', Path(temporary) / 'summary.md'
+            argv = ['harmonyos_release.py', 'verify-runtime', '--source-root', str(ROOT),
+                    '--artifacts', temporary, '--allow-pending', '--github-output', str(output)]
+            with patch.object(sys, 'argv', argv), patch.object(release, 'context', return_value=self.expected), \
+                    patch.object(release, 'verify_bundle', return_value=self.assets), \
+                    patch.object(release, 'read_remote_release', return_value=self.remote), \
+                    patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': str(summary)}), \
+                    patch.object(release, 'gh') as github, contextlib.redirect_stdout(io.StringIO()):
+                release.main()
+            self.assertEqual(output.read_text(), 'ready=false\n')
+            self.assertIn('Do not rebuild or replace', summary.read_text())
+            github.assert_not_called()
+
+    def test_published_cli_rechecks_report_contents_and_rejects_a_failed_upgrade(self):
+        failed = copy.deepcopy(self.report)
+        failed['checks']['same_key_upgrade']['status'] = 'failed'
+        raw, asset = self.report_asset(failed)
+        remote = self.remote | {'draft': False, 'assets': [*self.remote['assets'], asset]}
+        argv = ['harmonyos_release.py', 'verify-published', '--source-root', str(ROOT), '--artifacts', 'unused']
+        with patch.object(sys, 'argv', argv), patch.object(release, 'context', return_value=self.expected), \
+                patch.object(release, 'verify_bundle', return_value=self.assets), \
+                patch.object(release, 'read_remote_release', return_value=remote), \
+                patch.object(release, 'gh', side_effect=[json.dumps({'permission': 'write'}), raw]), \
+                self.assertRaisesRegex(ValueError, 'same_key_upgrade'):
+            release.main()
+
+    def test_reusing_a_draft_preserves_every_original_platform_package_and_the_report(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            files = [root / name for name in (*self.assets, 'android.apk', 'windows.zip', 'linux.deb')]
+            for path in files:
+                path.write_bytes(('Original package: ' + path.name).encode())
+            records = release.release_file_records(files)
+            raw, report_asset = self.report_asset()
+            remote = self.remote | {'assets': [
+                *({'name': name, 'size': item['bytes'], 'digest': 'sha256:' + item['sha256'], 'state': 'uploaded'}
+                  for name, item in records.items()), report_asset]}
+            notes = root / 'notes.md'
+            notes.write_text('Reviewed release notes')
+            with patch.object(release, 'read_remote_release', return_value=remote), patch.object(release, 'gh') as github, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                release.prepare_draft(self.expected, files, notes)
+                github.assert_not_called()
+            files[-1].write_bytes(b'A replacement build must not overwrite an accepted package')
+            with patch.object(release, 'read_remote_release', return_value=remote), patch.object(release, 'gh') as github, \
+                    self.assertRaisesRegex(ValueError, 'differs from the original build'):
+                release.prepare_draft(self.expected, files, notes)
+            github.assert_not_called()
+
+    def test_new_draft_is_tag_bound_and_does_not_create_preview_or_branch_releases(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package, notes = root / 'android.apk', root / 'notes.md'
+            package.write_bytes(b'Original build')
+            notes.write_text('Reviewed release notes')
+            records = release.release_file_records([package])
+            remote = self.remote | {'assets': [
+                {'name': name, 'size': item['bytes'], 'digest': 'sha256:' + item['sha256'], 'state': 'uploaded'}
+                for name, item in records.items()]}
+            with patch.object(release, 'read_remote_release', side_effect=[None, remote]), \
+                    patch.object(release, 'gh') as github, contextlib.redirect_stdout(io.StringIO()):
+                release.prepare_draft(self.expected, [package], notes)
+                args = github.call_args.args
+                self.assertEqual(args[:3], ('release', 'create', 'v1.18.4'))
+                self.assertIn('--verify-tag', args)
+                self.assertEqual(args[args.index('--target') + 1], self.expected['release_commit'])
+                self.assertIn('--draft', args)
+            for change in ({'preview': True}, {'tagged': False}):
+                with self.subTest(change=change), patch.object(release, 'read_remote_release') as lookup, \
+                        patch.object(release, 'gh') as github, self.assertRaises(ValueError):
+                    release.prepare_draft(self.expected | change, [package], notes)
+                lookup.assert_not_called()
+                github.assert_not_called()
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                release.release_file_records([package, package])
+            notes.write_text('')
+            with self.assertRaisesRegex(ValueError, 'release notes'):
+                release.prepare_draft(self.expected, [package], notes)
+
+    def test_github_normalized_linux_rc_names_preserve_original_package_checks(self):
+        files = {
+            'venera-next_1.18.4~rc.1_amd64.deb': {'bytes': 17, 'sha256': 'a' * 64},
+            'venera-next_1.18.4~rc.1_arm64.deb': {'bytes': 18, 'sha256': 'b' * 64},
+            'venera-next-1.18.4~rc.1-250.x86_64.rpm': {'bytes': 19, 'sha256': 'c' * 64},
+            'venera-next-1.18.4~rc.1-250.aarch64.rpm': {'bytes': 20, 'sha256': 'd' * 64},
+            'VeneraNext-1.18.4-rc.1-windows.zip': {'bytes': 21, 'sha256': 'e' * 64},
+        }
+        remote = {'assets': [
+            {'name': name.replace('~', '.'), 'size': item['bytes'],
+             'digest': 'sha256:' + item['sha256'], 'state': 'uploaded'}
+            for name, item in files.items()]}
+        release.check_draft_files(remote, self.expected, files)
+        for change in ({'size': 1}, {'digest': 'sha256:' + '0' * 64}, {'state': 'starter'}):
+            changed = copy.deepcopy(remote)
+            changed['assets'][0].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'differs from the original build'):
+                release.check_draft_files(changed, self.expected, files)
+        for assets in (remote['assets'][1:], remote['assets'] + [remote['assets'][0]]):
+            with self.subTest(assets=assets), self.assertRaisesRegex(ValueError, 'files differ'):
+                release.check_draft_files({'assets': assets}, self.expected, files)
+
+    def test_normalized_filename_collisions_fail_before_creating_or_editing_a_release(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            files = [root / 'linux~rc.deb', root / 'linux.rc.deb']
+            for path in files:
+                path.write_bytes(b'Original package')
+            notes = root / 'notes.md'
+            notes.write_text('Original release notes')
+            with patch.object(release, 'read_remote_release') as lookup, patch.object(release, 'gh') as github, \
+                    self.assertRaisesRegex(ValueError, 'collide after GitHub normalization'):
+                release.prepare_draft(self.expected, files, notes)
+            lookup.assert_not_called()
+            github.assert_not_called()
 
 
 if __name__ == '__main__':

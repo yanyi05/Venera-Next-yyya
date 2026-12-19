@@ -3,6 +3,8 @@ import 'package:venera_next/foundation/application_preferences.dart';
 import 'package:venera_next/foundation/preferences.dart';
 import 'package:venera_next/foundation/reader_preferences.dart';
 import 'package:venera_next/foundation/reader_preference_store.dart';
+import 'package:venera_next/foundation/reader_border_crop.dart';
+import 'package:venera_next/features/reader/reader_image_tools.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_next/components/appbar.dart';
 import 'package:venera_next/components/code.dart';
@@ -12,6 +14,7 @@ import 'package:venera_next/features/reader/brightness.dart';
 import 'package:venera_next/features/settings/setting_components.dart';
 import 'package:venera_next/features/settings/reader_mode.dart';
 import 'package:venera_next/features/settings/reader_brightness.dart';
+import 'reader_image_save.dart';
 import 'package:venera_next/components/settings_save_state.dart';
 import 'package:venera_next/foundation/app.dart';
 import 'package:venera_next/foundation/app_profile.dart';
@@ -31,6 +34,9 @@ class ReaderSettings extends StatefulWidget {
     this.isDetectingLayout,
     this.onDetectLayout,
     this.brightnessPreview,
+    this.editManualCrop,
+    this.isCropTargetCurrent,
+    this.onConfigureMenuLock,
   });
 
   final void Function(String key)? onChanged;
@@ -40,6 +46,10 @@ class ReaderSettings extends StatefulWidget {
   final bool Function()? isDetectingLayout;
   final Future<void> Function()? onDetectLayout;
   final ReaderBrightnessPreview? brightnessPreview;
+  final Future<ReaderBorderCrop?> Function(BuildContext, ReaderBorderCrop)?
+  editManualCrop;
+  final bool Function()? isCropTargetCurrent;
+  final VoidCallback? onConfigureMenuLock;
 
   @override
   State<ReaderSettings> createState() => _ReaderSettingsState();
@@ -121,6 +131,54 @@ class _ReaderSettingsState extends SettingsSaveState<ReaderSettings> {
     );
   }
 
+  String _cropLabel(ReaderBorderCropMode mode) => switch (mode) {
+    ReaderBorderCropMode.off => 'Off'.tl,
+    ReaderBorderCropMode.manual => 'Manual'.tl,
+  };
+
+  Widget _comicCropSetting(String comicId, String sourceKey) {
+    final crop = appdata.settings.readerSettings(comicId, sourceKey).borderCrop;
+    bool isCurrent() =>
+        mounted &&
+        widget.comicId == comicId &&
+        widget.comicSource == sourceKey &&
+        (widget.isCropTargetCurrent?.call() ?? true);
+    return PopupMenuButton<ReaderBorderCropMode>(
+      enabled: !savingSettings && acceptsSettingsChanges && isCurrent(),
+      initialValue: crop.mode,
+      itemBuilder: (_) => [
+        for (final mode in ReaderBorderCropMode.values)
+          PopupMenuItem(value: mode, child: Text(_cropLabel(mode))),
+      ],
+      onSelected: (mode) async {
+        if (!isCurrent()) return;
+        final edited = mode == ReaderBorderCropMode.manual
+            ? await widget.editManualCrop!(context, crop)
+            : crop.withMode(mode);
+        if (edited == null || !isCurrent()) return;
+        await saveSetting(
+          (comicId, sourceKey, ReaderBorderCrop.overrideKey),
+          () => appdata.updateSettings((draft) {
+            draft.setComicReaderBorderCrop(comicId, sourceKey, edited);
+            ReaderImageTools.syncFromBorderCrop(
+              draft,
+              comicId,
+              sourceKey,
+              edited,
+            );
+          }),
+          onSaved: () => widget.onChanged?.call(ReaderBorderCrop.overrideKey),
+          isCurrent: isCurrent,
+        );
+      },
+      child: ListTile(
+        title: Text('Crop white side borders'.tl),
+        subtitle: Text(_cropLabel(crop.mode)),
+        trailing: const Icon(Icons.arrow_drop_down),
+      ),
+    );
+  }
+
   Widget _modeSettings() => appdata.settings.tvLowMemoryEnabled
       ? ListTile(
           leading: const Icon(Icons.tv),
@@ -170,6 +228,16 @@ class _ReaderSettingsState extends SettingsSaveState<ReaderSettings> {
               onChanged: () => widget.onChanged?.call('readerMode'),
             ).toSliver(),
           if (comicId != null) _modeSettings(),
+          if (widget.onConfigureMenuLock != null)
+            ListTile(
+              key: const ValueKey('reader-menu-lock-position-setting'),
+              leading: const Icon(Icons.lock_outline),
+              title: Text('Menu lock position'.tl),
+              subtitle: Text(
+                'Hold the lock to move it. Release to snap to an edge.'.tl,
+              ),
+              onTap: acceptsSettingsChanges ? widget.onConfigureMenuLock : null,
+            ).toSliver(),
           if (comicId != null && sourceKey != null)
             SliverMainAxisGroup(
               slivers: [
@@ -441,9 +509,7 @@ class _ReaderSettingsState extends SettingsSaveState<ReaderSettings> {
           SliverAnimatedVisibility(
             visible: _usesMode((mode) => mode.startsWith('gallery')),
             child: SliderSetting.reader(
-              title:
-                  "The number of pic in screen for landscape (Only Gallery Mode)"
-                      .tl,
+              title: "Images per screen in landscape (Gallery mode only)".tl,
               preference: ReaderPreferences.readerScreenPicNumberForLandscape,
               onChanged: () {
                 setState(() {});
@@ -459,9 +525,7 @@ class _ReaderSettingsState extends SettingsSaveState<ReaderSettings> {
           SliverAnimatedVisibility(
             visible: _usesMode((mode) => mode.startsWith('gallery')),
             child: SliderSetting.reader(
-              title:
-                  "The number of pic in screen for portrait (Only Gallery Mode)"
-                      .tl,
+              title: "Images per screen in portrait (Gallery mode only)".tl,
               preference: ReaderPreferences.readerScreenPicNumberForPortrait,
               onChanged: () {
                 widget.onChanged?.call("readerScreenPicNumberForPortrait");
@@ -579,6 +643,13 @@ class _ReaderSettingsState extends SettingsSaveState<ReaderSettings> {
               useDeviceSettings: useDeviceSpecificSettings,
             ),
           ),
+          if (comicId != null &&
+              sourceKey != null &&
+              widget.editManualCrop != null)
+            SliverAnimatedVisibility(
+              visible: _isVerticalFlowMode,
+              child: _comicCropSetting(comicId, sourceKey),
+            ),
           SliverAnimatedVisibility(
             visible: _isVerticalFlowMode,
             child: SwitchSetting.reader(
@@ -707,6 +778,17 @@ class _ReaderSettingsState extends SettingsSaveState<ReaderSettings> {
             comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
             useDeviceSettings: useDeviceSpecificSettings,
           ).toSliver(),
+          if (_usesMode((mode) => mode == 'waterfallTopToBottom'))
+            SwitchSetting.reader(
+              title: 'Show chapter boundary hints'.tl,
+              preference: ReaderPreferences.showChapterDividers,
+              onChanged: () => widget.onChanged?.call('showChapterDividers'),
+              comicId: isEnabledSpecificSettings ? widget.comicId : null,
+              comicSource: isEnabledSpecificSettings
+                  ? widget.comicSource
+                  : null,
+              useDeviceSettings: useDeviceSpecificSettings,
+            ).toSliver(),
           SliverAnimatedVisibility(
             visible: _isChapterCommentsAtEndSupported(),
             child: SwitchSetting.reader(
@@ -722,6 +804,7 @@ class _ReaderSettingsState extends SettingsSaveState<ReaderSettings> {
               useDeviceSettings: useDeviceSpecificSettings,
             ),
           ),
+          const ReaderImageSaveSetting().toSliver(),
         ],
       ),
     );

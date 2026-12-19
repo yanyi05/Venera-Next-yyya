@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
+import 'package:venera_next/foundation/app.dart';
 import 'package:venera_next/foundation/translations.dart';
 import 'platform_effects_controller.dart';
 import 'image_favorite_controller.dart';
@@ -25,6 +27,7 @@ List<Widget> buildReaderBottomActions(
   VoidCallback? onRetryImageStatus,
   bool imageCollecting = false,
   VoidCallback? onFullscreen,
+  VoidCallback? onKeyboardShortcuts,
   required ReaderOrientation orientation,
   VoidCallback? onRotate,
   required bool brightnessEnabled,
@@ -32,6 +35,7 @@ List<Widget> buildReaderBottomActions(
   required ReaderAutomaticReadingAction automaticReading,
   VoidCallback? onChapters,
   required VoidCallback onSave,
+  VoidCallback? onSaveAs,
   required VoidCallback onShare,
   VoidCallback? onCropImage,
   VoidCallback? onImageText,
@@ -97,6 +101,12 @@ List<Widget> buildReaderBottomActions(
           icon: const Icon(Icons.fullscreen),
           onPressed: onFullscreen,
         ),
+      ),
+    if (onKeyboardShortcuts != null)
+      IconButton(
+        tooltip: 'Keyboard shortcuts'.tl,
+        icon: const Icon(Icons.keyboard_outlined),
+        onPressed: onKeyboardShortcuts,
       ),
     if (onRotate != null)
       Tooltip(
@@ -170,11 +180,92 @@ List<Widget> buildReaderBottomActions(
       ),
     Tooltip(
       message: "Save Image".tl,
-      child: IconButton(icon: const Icon(Icons.download), onPressed: onSave),
+      child: Semantics(
+        customSemanticsActions: {
+          CustomSemanticsAction(label: 'Save image as'.tl): ?onSaveAs,
+        },
+        child: GestureDetector(
+          onLongPress: onSaveAs,
+          child: IconButton(
+            icon: const Icon(Icons.download),
+            onPressed: onSave,
+          ),
+        ),
+      ),
     ),
     Tooltip(
-      message: "Share".tl,
-      child: IconButton(icon: const Icon(Icons.share), onPressed: onShare),
+      message: App.isHarmonyOS
+          ? 'System sharing is not available on HarmonyOS. Save the image to Files instead.'
+                .tl
+          : 'Share'.tl,
+      child: IconButton(
+        icon: const Icon(Icons.share),
+        onPressed: App.isHarmonyOS ? null : onShare,
+      ),
     ),
   ];
+}
+
+class ReaderShortcutsDialog extends StatelessWidget {
+  const ReaderShortcutsDialog({
+    super.key,
+    required this.vertical,
+    required this.gallery,
+  });
+
+  final bool vertical;
+  final bool gallery;
+
+  @override
+  Widget build(BuildContext context) {
+    final byScreen = vertical && !gallery;
+    final shortcuts = [
+      (
+        byScreen ? 'Next screen'.tl : 'Next page'.tl,
+        "${'Space'.tl} / Page Down",
+      ),
+      (
+        byScreen ? 'Previous screen'.tl : 'Previous page'.tl,
+        "Shift + ${'Space'.tl} / Page Up",
+      ),
+      (
+        gallery ? 'Turn pages'.tl : 'Scroll in small steps'.tl,
+        vertical ? '↑  ↓' : '←  →',
+      ),
+      ('Toggle reading menu'.tl, 'M'),
+      ('Full Screen'.tl, 'F12'),
+    ];
+    return AlertDialog(
+      scrollable: true,
+      title: Text('Keyboard shortcuts'.tl),
+      content: SizedBox(
+        width: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (description, keys) in shortcuts)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: OverflowBar(
+                  alignment: MainAxisAlignment.spaceBetween,
+                  spacing: 16,
+                  overflowSpacing: 4,
+                  children: [
+                    Text(description),
+                    Text(keys, style: Theme.of(context).textTheme.titleSmall),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text('Close'.tl),
+        ),
+      ],
+    );
+  }
 }

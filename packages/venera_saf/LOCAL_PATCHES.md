@@ -38,7 +38,38 @@ File locking, watching, atomic createTemp/exclusive creation and setting file
 timestamps are explicitly unsupported. Unsupported provider seek, length,
 truncate or flush operations retain their native IO error.
 
+## Directory lookup indexes
+
+Read-only metadata and file opens reuse directory name-to-document indexes for
+up to five seconds, bounded to 32 directories and 16,384 total entries. Each
+lookup still verifies persisted grants, root availability and live document
+metadata. An unknown or externally changed name triggers a fresh directory
+query; a document failure remains observable if the directory still names the
+same document. No descriptor or file content is retained by the index.
+
+Create/write, rename, delete, image-save and grant changes invalidate the index.
+Mutation targets always use fresh directory queries, including duplicate-name
+and collision checks. A query started before invalidation cannot repopulate the
+index after a mutation. Host Kotlin regressions check expiry, LRU/count bounds
+and late-query invalidation; the actual provider fixture counts child queries
+and exercises external additions/renames and mutation safety with warm indexes.
+
+`lib/paths.dart` provides the same historical scheme recognition without a
+Flutter dependency. The application deletion journal uses it to preserve
+opaque IDs while staging/recovering files, including standalone Dart recovery
+processes. Native filesystem paths retain their own normalization and identity
+checks; a document ID is never converted to a native absolute path.
+
 ## Descriptor ownership and workers
+
+Reader image export adds `saveNewFile`: it resolves the persisted directory
+grant, chooses an unoccupied display name, and opens the URI returned by
+`createDocument` directly. A returned existing identity is rejected before
+writing or cleanup. The native executor keeps accepted source consumers alive
+until write/flush/provider close completes; detached plugins drain accepted
+jobs. New output failures clean up only confirmed newly created identities.
+Real provider probes cover Unicode, concurrent collisions, existing-URI reuse,
+failed opens, remote errors and balanced provider close callbacks.
 
 The original Java `ParcelFileDescriptor` stays alive through file close, so a
 cloud provider's commit/close lifecycle is not shortened by FD duplication.

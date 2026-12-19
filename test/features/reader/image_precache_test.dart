@@ -12,6 +12,7 @@ import 'package:venera_next/foundation/image_provider/base_image_provider.dart';
 import 'package:venera_next/foundation/image_provider/image_provider_lifecycle.dart';
 import 'package:venera_next/foundation/image_provider/reader_image.dart';
 import 'package:venera_next/network/image_stream.dart';
+import '../../support/image_provider_fixture.dart';
 
 final _png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==',
@@ -44,36 +45,6 @@ class _Frame implements ui.FrameInfo {
   Duration get duration => const Duration(milliseconds: 10);
 }
 
-class _Codec implements ui.Codec {
-  _Codec(this.frame);
-  final Future<ui.FrameInfo> frame;
-  int reads = 0;
-  int disposals = 0;
-  @override
-  int get frameCount => 1;
-  @override
-  int get repetitionCount => 0;
-  @override
-  Future<ui.FrameInfo> getNextFrame() {
-    reads++;
-    return frame;
-  }
-
-  @override
-  void dispose() => disposals++;
-}
-
-Future<ui.Image> _image() async {
-  final recorder = ui.PictureRecorder();
-  ui.Canvas(recorder).drawColor(const ui.Color(0xff00ff00), ui.BlendMode.src);
-  final picture = recorder.endRecording();
-  try {
-    return await picture.toImage(1, 1);
-  } finally {
-    picture.dispose();
-  }
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   var nextProvider = 0;
@@ -93,8 +64,11 @@ void main() {
     return result;
   }
 
-  ReaderImagePrecache owner(ImageWork session) {
-    final result = ReaderImagePrecache(work: session);
+  ReaderImagePrecache owner(ImageWork session, {int maximumConcurrent = 1}) {
+    final result = ReaderImagePrecache(
+      work: session,
+      maximumConcurrent: maximumConcurrent,
+    );
     owners.add(result);
     return result;
   }
@@ -103,6 +77,23 @@ void main() {
     Future<Uint8List> Function(void Function()) read, {
     ImageDecoderCallback? decoder,
   }) => _Provider('prefetch-${nextProvider++}', read, decoder: decoder);
+
+  Future<void> waitFor(bool Function() ready) async {
+    final waiting = Stopwatch()..start();
+    while (!ready() && waiting.elapsed < const Duration(seconds: 5)) {
+      await frame();
+    }
+    expect(ready(), isTrue);
+  }
+
+  List<(_Provider, Completer<Uint8List>)> pendingImages(int count) =>
+      List.generate(count, (_) {
+        final bytes = Completer<Uint8List>();
+        releasePending.add(() {
+          if (!bytes.isCompleted) bytes.complete(_png);
+        });
+        return (provider((_) => bytes.future), bytes);
+      });
 
   tearDown(() async {
     for (final release in releasePending) {
@@ -122,6 +113,106 @@ void main() {
     await frame();
     expect(BaseImageProvider.debugActiveLoadCount, 0);
   });
+
+  test('a new window retains the current and incoming decode', () async {
+    final precache = owner(work(), maximumConcurrent: 2);
+    final images = pendingImages(3);
+    final cache = PaintingBinding.instance.imageCache;
+    precache.replace([images[0].$1, images[1].$1], ImageConfiguration.empty);
+    expect(images.map((image) => image.$1.loads), [1, 1, 0]);
+    precache.replace(
+      [images[2].$1],
+      ImageConfiguration.empty,
+      retain: [images[0].$1, images[1].$1],
+    );
+    expect(cache.statusForKey(images[0].$1).pending, isTrue);
+    expect(cache.statusForKey(images[1].$1).pending, isTrue);
+    images[0].$2.complete(_png);
+    images[1].$2.complete(_png);
+    await waitFor(() => images[2].$1.loads == 1);
+    expect(cache.statusForKey(images[0].$1).keepAlive, isTrue);
+    expect(cache.statusForKey(images[1].$1).keepAlive, isTrue);
+    expect(images.map((image) => image.$1.loads), [1, 1, 1]);
+  });
+
+  test(
+    'cancelled native reads retain bounded admission and decode slots',
+    () async {
+      final session = work();
+      final precache = owner(session, maximumConcurrent: 2);
+      var admitted = 0;
+      var peakAdmission = 0;
+      final detach = session.retainTasks((_) {
+        admitted++;
+        if (admitted > peakAdmission) peakAdmission = admitted;
+        return () => admitted--;
+      });
+      final images = pendingImages(6);
+      try {
+        precache.replace(
+          images.map((image) => image.$1),
+          ImageConfiguration.empty,
+        );
+        expect(images.map((image) => image.$1.loads), [1, 1, 0, 0, 0, 0]);
+        expect(admitted, 4);
+        precache.replace([
+          images[4].$1,
+          images[5].$1,
+        ], ImageConfiguration.empty);
+        await frame();
+        expect(images[4].$1.loads, 0);
+        expect(images[5].$1.loads, 0);
+        images[0].$2.complete(_png);
+        await waitFor(() => images[4].$1.loads == 1);
+        expect(images[5].$1.loads, 0);
+        images[1].$2.complete(_png);
+        await waitFor(() => images[5].$1.loads == 1);
+        expect(images[2].$1.loads, 0);
+        expect(images[3].$1.loads, 0);
+        expect(peakAdmission, lessThanOrEqualTo(4));
+      } finally {
+        detach();
+      }
+    },
+  );
+
+  test('the latest window prioritizes already admitted neighbours', () async {
+    final precache = owner(work());
+    final images = pendingImages(3);
+    precache.replace(images.map((image) => image.$1), ImageConfiguration.empty);
+    expect(images.map((image) => image.$1.loads), [1, 0, 0]);
+    precache.replace([
+      images[2].$1,
+      images[1].$1,
+      images[0].$1,
+    ], ImageConfiguration.empty);
+    images[0].$2.complete(_png);
+    await waitFor(() => images[2].$1.loads == 1);
+    expect(images[1].$1.loads, 0);
+    images[2].$2.complete(_png);
+    await waitFor(() => images[1].$1.loads == 1);
+  });
+
+  test(
+    'a failed speculative image is not retried in the same window',
+    () async {
+      final precache = owner(work());
+      final failed = provider(
+        (_) async => throw Exception('Invalid Status Code: 404'),
+      );
+      final ready = provider((_) async => _png);
+      final cache = PaintingBinding.instance.imageCache;
+      precache.replace([failed, ready], ImageConfiguration.empty);
+      await waitFor(() => cache.statusForKey(ready).keepAlive);
+      for (var i = 0; i < 4; i++) {
+        precache.replace([failed, ready], ImageConfiguration.empty);
+        await frame();
+      }
+      expect(failed.loads, 1);
+      precache.replace([ready, failed], ImageConfiguration.empty);
+      await waitFor(() => failed.loads == 2);
+    },
+  );
 
   test('held sessions reject precache without resolving an image', () async {
     final session = work();
@@ -326,8 +417,8 @@ void main() {
     () async {
       final decoded = Completer<ui.Codec>();
       var decoding = false;
-      final nativeImage = await _image();
-      final codec = _Codec(Future.value(_Frame(nativeImage)));
+      final nativeImage = await opaqueTestImage();
+      final codec = TrackedImageCodec(Future.value(_Frame(nativeImage)));
       releasePending.add(() {
         if (!decoded.isCompleted) decoded.complete(codec);
         if (!nativeImage.debugDisposed) nativeImage.dispose();
@@ -438,7 +529,7 @@ void main() {
     'late native frame failure belongs to the last reader and is not replayed globally',
     () async {
       final nativeFrame = Completer<ui.FrameInfo>();
-      final codec = _Codec(nativeFrame.future);
+      final codec = TrackedImageCodec(nativeFrame.future);
       final error = StateError('late native frame failure');
       final stack = StackTrace.fromString('original native frame stack');
       final image = provider(
@@ -478,8 +569,8 @@ void main() {
     'release waits for native frame creation and disposes a late frame',
     () async {
       final nativeFrame = Completer<ui.FrameInfo>();
-      final codec = _Codec(nativeFrame.future);
-      final nativeImage = await _image();
+      final codec = TrackedImageCodec(nativeFrame.future);
+      final nativeImage = await opaqueTestImage();
       releasePending.add(() {
         if (!nativeFrame.isCompleted) nativeFrame.complete(_Frame(nativeImage));
       });

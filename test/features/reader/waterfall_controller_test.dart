@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:venera_next/features/reader/reader_controller.dart';
 import 'package:venera_next/foundation/image_work.dart';
 import 'package:venera_next/features/reader/waterfall_controller.dart';
 import 'package:venera_next/features/reader/waterfall_flow.dart';
@@ -44,6 +45,36 @@ void main() {
         );
   });
   tearDown(() => controller.dispose());
+
+  test(
+    'exit preparation cancels an owned prepend wait before changing the flow',
+    () async {
+      final entered = Completer<void>();
+      var listenerActive = false;
+      final prepend = controller.ensureBefore(
+        current: 1,
+        threshold: 1,
+        beforeInsert: (scope) async {
+          listenerActive = true;
+          entered.complete();
+          try {
+            await scope.run(() => Completer<void>().future);
+          } finally {
+            listenerActive = false;
+          }
+        },
+      );
+      await entered.future;
+      final release = await work.prepareForExit();
+      expect(await prepend, 0);
+      expect(listenerActive, isFalse);
+      expect(controller.flow.firstChapter, 3);
+      release();
+      expect(await controller.ensureBefore(current: 1, threshold: 1), 2);
+      expect(controller.flow.firstChapter, 2);
+      expect(errors, isEmpty);
+    },
+  );
 
   for (final direction in ['after', 'before', 'navigation']) {
     test('pending $direction retains its original chapter ID', () async {
@@ -101,6 +132,29 @@ void main() {
       expect(controller.flow.imageCount, 4);
       expect(controller.loadingAfter, false);
       expect(controller.afterError, isNull);
+    },
+  );
+
+  test(
+    'explicit navigation retries a prefetched empty chapter without losing the current one',
+    () async {
+      response = (chapter) async => chapter == 4 ? [] : ['image'];
+      await controller.ensureAfter(current: 2, threshold: 1);
+      expect(controller.flow.segmentOfChapter(4)!.images, isEmpty);
+
+      await expectLater(
+        controller.navigate(4),
+        throwsA(same(emptyReaderChapter)),
+      );
+      expect(requests, [4, 5, 4]);
+      expect(controller.flow.firstChapter, 3);
+      expect(controller.flow.imageRefAt(1)!.imageKey, '3-a');
+
+      response = (_) async => ['recovered'];
+      expect(await controller.navigate(4), isTrue);
+      expect(requests, [4, 5, 4, 4]);
+      expect(controller.flow.firstChapter, 4);
+      expect(controller.flow.imageRefAt(1)!.imageKey, 'recovered');
     },
   );
 

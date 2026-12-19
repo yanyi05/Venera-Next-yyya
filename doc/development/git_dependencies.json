@@ -12,7 +12,7 @@
       "packages": {
         "flutter_qjs": "."
       },
-      "audit": "doc/development/remaining_git_audit_20261106.json",
+      "audit": "doc/development/dependency_audit.zh.md",
       "official_review": {
         "stable_version": "0.3.7",
         "commit": "12a393bd22529753935705b2a8f5db636e93d37f",
@@ -42,7 +42,7 @@
         "flutter_inappwebview_platform_interface": "flutter_inappwebview_platform_interface",
         "flutter_inappwebview_web": "flutter_inappwebview_web"
       },
-      "audit": "doc/development/remaining_git_audit_20261106.json",
+      "audit": "doc/development/dependency_audit.zh.md",
       "upstream": "https://github.com/pichillilorenzo/flutter_inappwebview",
       "official_review": {
         "stable_version": "6.1.5",
@@ -289,7 +289,7 @@
       "path": "packages/venera_saf",
       "version": "1.0.0",
       "status": "maintained-local",
-      "reason": "Project-authored persistent Android document-provider IO replaces the placeholder-license wrapper while retaining stored paths and grants, descriptor ownership, error propagation and native 64-bit operations.",
+      "reason": "Project-authored persistent Android document-provider IO replaces the placeholder-license wrapper while retaining stored paths and grants, descriptor ownership, error propagation and native 64-bit operations; bounded read-only directory indexes retain fresh mutation checks.",
       "upstream": "https://github.com/CyrilPeng/Venera-Next",
       "source": {
         "type": "project",
@@ -317,7 +317,7 @@
       "path": "packages/flutter_inappwebview_windows",
       "version": "0.7.0-beta.3",
       "status": "maintained-local",
-      "reason": "Retain only the two Windows GraphicsContext instance ownership changes and adapt the interface dependency to the same official SHA.",
+      "reason": "Retain the Windows GraphicsContext instance ownership fix, adapt the coordinated interface pin and remove the obsolete generated test runner.",
       "upstream": "https://github.com/pichillilorenzo/flutter_inappwebview",
       "source": {
         "type": "git",
@@ -340,7 +340,8 @@
         "stable_version": "0.6.0",
         "commit": "0aaf7a0bfc01d61a4d1453cefb57fb6783b6e676",
         "required_patches": [
-          "Instance-owned GraphicsContext and release after WebView cleanup"
+          "Instance-owned GraphicsContext and release after WebView cleanup",
+          "Remove the obsolete generated test and its optional CMake/GoogleTest runner"
         ],
         "validation": "Exact previous native ownership patch retained on the official parent. Newly resolved official interface uses the same full SHA; Windows multiwindow acceptance is required.",
         "exit_condition": "Drop the override when official source includes the ownership patch and close/recreate, proxy, Cookie and login acceptance pass.",

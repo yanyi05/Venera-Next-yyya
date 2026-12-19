@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:collection';
 import 'package:venera_next/foundation/application_preferences.dart';
 import 'package:venera_next/foundation/global_preference_store.dart';
 import 'package:venera_next/foundation/keyword_filter.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
+import 'package:venera_next/components/appbar.dart';
 import 'package:venera_next/components/button.dart';
 import 'package:venera_next/components/gesture.dart';
 import 'package:venera_next/components/layout.dart';
@@ -16,29 +19,43 @@ import 'package:venera_next/features/comic_source/comic_source_api.dart';
 import 'package:venera_next/routing/app_navigation.dart';
 import 'package:venera_next/foundation/appdata.dart';
 import 'package:venera_next/foundation/context.dart';
+import 'package:venera_next/foundation/log.dart';
 import 'package:venera_next/foundation/res.dart';
 import 'package:venera_next/foundation/translations.dart';
 import 'package:venera_next/foundation/widget_utils.dart';
 
 import 'comic_tile.dart';
+import 'cover_hero_ids.dart';
+import 'keyword_hidden_notice.dart';
+
+export 'package:venera_next/foundation/keyword_filter.dart'
+    show ComicKeywordScope;
 
 class SliverGridComics extends StatefulWidget {
   const SliverGridComics({
     super.key,
     required this.comics,
+    this.visibleComics,
     this.onLastItemBuild,
     this.badgeBuilder,
     this.menuBuilder,
     this.onTap,
     this.onLongPressed,
     this.selections,
+    this.showSelectionIndicator = false,
     this.useFavoriteDisplaySettings = false,
-    this.showHiddenCount = false,
+    this.showHiddenCount = true,
+    this.keywordScope = ComicKeywordScope.discovery,
   });
 
   final List<Comic> comics;
 
+  /// A caller-owned filtering result. Its owner refreshes it when metadata or
+  /// rules change. Keep [comics] for the hidden count and reason dialog.
+  final List<Comic>? visibleComics;
+
   final Map<Comic, bool>? selections;
+  final bool showSelectionIndicator;
 
   final void Function()? onLastItemBuild;
 
@@ -52,6 +69,7 @@ class SliverGridComics extends StatefulWidget {
 
   final bool useFavoriteDisplaySettings;
   final bool showHiddenCount;
+  final ComicKeywordScope keywordScope;
 
   @override
   State<SliverGridComics> createState() => _SliverGridComicsState();
@@ -60,48 +78,137 @@ class SliverGridComics extends StatefulWidget {
 class _SliverGridComicsState extends State<SliverGridComics> {
   List<Comic> comics = [];
   List<int> heroIDs = [];
+  List<Comic> _inputSnapshot = [];
+  late var _filter = KeywordFilter.fromSettings(appdata.settings);
+  late bool _keywordFilteringEnabled;
+  late var _presentation = _readPresentation();
+  bool _tickerEnabled = true;
+  final _parentRoutes = <ModalRoute<dynamic>>[];
 
-  static int _nextHeroID = 0;
+  Object _readPresentation() {
+    final preferences = GlobalPreferenceStore(appdata.settings);
+    final favorite = comicFavoriteDisplayState();
+    return (
+      preferences.read(DiscoveryPreferences.comicDisplayMode),
+      preferences.read(DiscoveryPreferences.comicTileScale),
+      preferences.read(DiscoveryPreferences.showFavoriteStatusOnTile),
+      preferences.read(DiscoveryPreferences.showHistoryStatusOnTile),
+      preferences.read(DiscoveryPreferences.showDetailedReadingProgress),
+      preferences.read(DiscoveryPreferences.showUpdateStatusOnTile),
+      preferences.read(FavoritePreferences.onClickFavorite),
+      appdata.settings['language'],
+      favorite.isGallery,
+      favorite.galleryColumns,
+    );
+  }
 
   void _refreshComics() {
-    final previousIDs = <(String, String), List<int>>{};
+    _keywordFilteringEnabled = comicKeywordFilteringEnabled(
+      appdata.settings,
+      widget.keywordScope,
+    );
+    _inputSnapshot = List.of(widget.visibleComics ?? widget.comics);
+    final previousIDs = <(String, String), Queue<int>>{};
     for (var i = 0; i < comics.length; i++) {
-      (previousIDs[(comics[i].sourceKey, comics[i].id)] ??= []).add(heroIDs[i]);
+      (previousIDs[(comics[i].sourceKey, comics[i].id)] ??= Queue<int>()).add(
+        heroIDs[i],
+      );
     }
-    comics = widget.comics.where((comic) => isBlocked(comic) == null).toList();
+    comics = widget.visibleComics != null
+        ? _inputSnapshot
+        : comicsVisibleByKeyword(
+            _inputSnapshot,
+            widget.keywordScope,
+            filter: _filter,
+          );
     heroIDs = [
       for (final comic in comics)
         switch (previousIDs[(comic.sourceKey, comic.id)]) {
-          final ids? when ids.isNotEmpty => ids.removeAt(0),
-          _ => _nextHeroID++,
+          final ids? when ids.isNotEmpty => ids.removeFirst(),
+          _ => ComicCoverHeroIds.allocate(),
         },
     ];
   }
 
   @override
   void didUpdateWidget(covariant SliverGridComics oldWidget) {
-    _refreshComics();
     super.didUpdateWidget(oldWidget);
+    // Equality on Comic only compares identity, so replacement metadata must
+    // refresh too. Keep a snapshot to detect callers mutating the input list.
+    final input = widget.visibleComics ?? widget.comics;
+    if (oldWidget.keywordScope != widget.keywordScope ||
+        (oldWidget.visibleComics == null) != (widget.visibleComics == null) ||
+        input.length != _inputSnapshot.length ||
+        Iterable<int>.generate(
+          input.length,
+        ).any((index) => !identical(input[index], _inputSnapshot[index]))) {
+      if (widget.visibleComics == null) {
+        _filter = KeywordFilter.fromSettings(appdata.settings);
+      }
+      _refreshComics();
+    }
   }
 
   @override
   void initState() {
     _refreshComics();
-    addComicWidgetStateListener(update);
+    _presentation = _readPresentation();
+    addComicWidgetStateListener(_onComicStatusChanged);
     appdata.settings.addListener(_onSettingsChanged);
     super.initState();
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Becoming visible rebuilds the cards with the latest badge state.
+    _tickerEnabled = TickerMode.valuesOf(context).enabled;
+    _parentRoutes.clear();
+    var route = ModalRoute.of(context);
+    while (route != null && !_parentRoutes.contains(route)) {
+      _parentRoutes.add(route);
+      final navigatorContext = route.navigator?.context;
+      route = navigatorContext == null ? null : ModalRoute.of(navigatorContext);
+    }
+  }
+
+  @override
   void dispose() {
-    removeComicWidgetStateListener(update);
+    removeComicWidgetStateListener(_onComicStatusChanged);
     appdata.settings.removeListener(_onSettingsChanged);
     super.dispose();
   }
 
   void _onSettingsChanged() {
-    if (mounted) {
-      update();
+    if (!mounted) return;
+    final filter = widget.visibleComics == null
+        ? KeywordFilter.fromSettings(appdata.settings)
+        : _filter;
+    final presentation = _readPresentation();
+    final rulesChanged = !listEquals(filter.rules, _filter.rules);
+    final filteringChanged =
+        widget.visibleComics == null &&
+        _keywordFilteringEnabled !=
+            comicKeywordFilteringEnabled(appdata.settings, widget.keywordScope);
+    if (!rulesChanged && !filteringChanged && presentation == _presentation) {
+      return;
+    }
+    setState(() {
+      _presentation = presentation;
+      if (rulesChanged || filteringChanged) {
+        _filter = filter;
+        _refreshComics();
+      }
+    });
+  }
+
+  void _onComicStatusChanged() {
+    // Favorite/history badges change independently of list membership. The
+    // caller supplies replacement metadata through didUpdateWidget.
+    if (mounted &&
+        _tickerEnabled &&
+        _parentRoutes.every((route) => route.isCurrent)) {
+      setState(() {});
     }
   }
 
@@ -121,6 +228,7 @@ class _SliverGridComicsState extends State<SliverGridComics> {
       comics: comics,
       heroIDs: heroIDs,
       selection: widget.selections,
+      showSelectionIndicator: widget.showSelectionIndicator,
       onLastItemBuild: widget.onLastItemBuild,
       badgeBuilder: widget.badgeBuilder,
       menuBuilder: widget.menuBuilder,
@@ -137,11 +245,9 @@ class _SliverGridComicsState extends State<SliverGridComics> {
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Text(
-              'Hidden by keyword filters: @a comics'.tlParams({'a': hidden}),
-            ),
+          child: KeywordHiddenNotice(
+            count: hidden,
+            comics: () => mounted ? widget.comics : const [],
           ),
         ),
         grid,
@@ -161,6 +267,7 @@ class _SliverGridComics extends StatelessWidget {
     this.onLongPressed,
     this.onBlocked,
     this.selection,
+    required this.showSelectionIndicator,
     this.favoriteDisplayMode,
     this.galleryColumns,
   });
@@ -170,6 +277,7 @@ class _SliverGridComics extends StatelessWidget {
   final List<int> heroIDs;
 
   final Map<Comic, bool>? selection;
+  final bool showSelectionIndicator;
 
   final void Function()? onLastItemBuild;
 
@@ -200,6 +308,8 @@ class _SliverGridComics extends StatelessWidget {
             : selection![comics[index]] ?? false;
         var comic = ComicTile(
           comic: comics[index],
+          enableLongPressed: !showSelectionIndicator,
+          enableContextMenu: !showSelectionIndicator,
           badge: badge,
           menuOptions: menuBuilder?.call(comics[index]),
           onTap: onTap != null
@@ -216,8 +326,10 @@ class _SliverGridComics extends StatelessWidget {
           return comic;
         }
         return AnimatedContainer(
-          key: ValueKey(comics[index].id),
-          duration: const Duration(milliseconds: 150),
+          key: ValueKey(heroIDs[index]),
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 150),
           decoration: BoxDecoration(
             color: isSelected
                 ? Theme.of(
@@ -227,7 +339,39 @@ class _SliverGridComics extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
           ),
           margin: const EdgeInsets.all(4),
-          child: comic,
+          child: showSelectionIndicator
+              ? Semantics(
+                  selected: isSelected,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      comic,
+                      PositionedDirectional(
+                        start: 8,
+                        top: 8,
+                        child: IgnorePointer(
+                          child: ExcludeSemantics(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: context.colorScheme.surface,
+                              ),
+                              child: Icon(
+                                isSelected
+                                    ? Icons.check_circle
+                                    : Icons.radio_button_unchecked,
+                                color: isSelected
+                                    ? context.colorScheme.primary
+                                    : context.colorScheme.onSurface,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : comic,
         );
       }, childCount: comics.length),
       gridDelegate: SliverGridDelegateWithComics(
@@ -239,10 +383,23 @@ class _SliverGridComics extends StatelessWidget {
 }
 
 /// return the first blocked keyword, or null if not blocked
-String? isBlocked(Comic item) {
-  return KeywordFilter(
-    GlobalPreferenceStore(appdata.settings).read(KeywordPreferences.comics),
-  ).firstComicMatch(
+List<T> comicsVisibleByKeyword<T extends Comic>(
+  List<T> comics,
+  ComicKeywordScope scope, {
+  KeywordFilter? filter,
+}) {
+  if (!comicKeywordFilteringEnabled(appdata.settings, scope)) return comics;
+  final rules = filter ?? KeywordFilter.fromSettings(appdata.settings);
+  if (rules.rules.isEmpty) return comics;
+  return comics
+      .where((comic) => isBlocked(comic, filter: rules) == null)
+      .toList();
+}
+
+String? isBlocked(Comic item, {KeywordFilter? filter}) {
+  final current = filter ?? KeywordFilter.fromSettings(appdata.settings);
+  if (current.rules.isEmpty) return null;
+  return current.firstComicMatch(
     title: item.title,
     subtitle: item.subtitle,
     description: item.description,
@@ -256,6 +413,7 @@ class ComicList extends StatefulWidget {
     this.loadPage,
     this.loadNext,
     this.leadingSliver,
+    this.buildFavoriteSelectionLeading,
     this.trailingSliver,
     this.errorLeading,
     this.errorAction,
@@ -265,6 +423,7 @@ class ComicList extends StatefulWidget {
     this.reloadHandlerCallback,
     this.enablePageStorage = false,
     this.useFavoriteDisplaySettings = false,
+    this.keywordScope = ComicKeywordScope.discovery,
   });
 
   final Future<Res<List<Comic>>> Function(int page)? loadPage;
@@ -272,6 +431,8 @@ class ComicList extends StatefulWidget {
   final Future<Res<List<Comic>>> Function(String? next)? loadNext;
 
   final Widget? leadingSliver;
+  final Widget Function(VoidCallback? selectComics)?
+  buildFavoriteSelectionLeading;
 
   final Widget? trailingSliver;
 
@@ -290,6 +451,7 @@ class ComicList extends StatefulWidget {
   final bool enablePageStorage;
 
   final bool useFavoriteDisplaySettings;
+  final ComicKeywordScope keywordScope;
 
   @override
   State<ComicList> createState() => ComicListState();
@@ -310,6 +472,8 @@ class ComicListState extends State<ComicList> {
   int _generation = 0;
 
   String? _nextUrl;
+  Set<Comic>? _favoriteSelection;
+  bool _addingFavorites = false;
 
   late bool enablePageStorage = widget.enablePageStorage;
 
@@ -346,6 +510,7 @@ class ComicListState extends State<ComicList> {
     if (!mounted) return;
     _generation++;
     _isReloading = false;
+    _favoriteSelection = null;
     _data.clear();
     _page = 1;
     _maxPage = null;
@@ -420,18 +585,155 @@ class ComicListState extends State<ComicList> {
     setState(() {});
   }
 
+  bool get _isPaging =>
+      GlobalPreferenceStore(
+        appdata.settings,
+      ).read(DiscoveryPreferences.comicListDisplayMode) ==
+      'paging';
+
+  List<Comic> _visibleComics(List<Comic> comics) =>
+      comicsVisibleByKeyword(comics, widget.keywordScope);
+
+  List<Comic> _selectedComics(List<Comic> visible) {
+    final selection = _favoriteSelection;
+    if (selection == null) return const [];
+    return visible.where(selection.contains).toSet().toList();
+  }
+
+  void _stopFavoriteSelection() {
+    setState(() => _favoriteSelection = null);
+  }
+
+  void _showPage(int page) {
+    setState(() {
+      if (_page != page) _favoriteSelection = null;
+      _error = null;
+      _page = page;
+    });
+  }
+
+  Future<void> _addFavoriteSelection(List<Comic> comics) async {
+    final selection = _favoriteSelection;
+    if (selection == null || _addingFavorites || comics.isEmpty) return;
+    bool isCurrent() {
+      if (!mounted || !identical(_favoriteSelection, selection)) return false;
+      final loaded = _isPaging
+          ? _data[_page] ?? const <Comic>[]
+          : _data.values.expand((page) => page).toList();
+      return _selectedComics(
+        _visibleComics(loaded),
+      ).toSet().containsAll(comics);
+    }
+
+    if (!isCurrent()) return;
+    setState(() => _addingFavorites = true);
+    try {
+      await addComicsToFavorites(
+        context,
+        comics,
+        isCurrent: isCurrent,
+        onAdded: () {
+          if (mounted && identical(_favoriteSelection, selection)) {
+            _stopFavoriteSelection();
+          }
+        },
+      );
+    } catch (error, stack) {
+      Log.error('Add search favorites', error, stack);
+      if (mounted) context.showMessage(message: 'Error'.tl);
+    } finally {
+      if (mounted) setState(() => _addingFavorites = false);
+    }
+  }
+
+  Widget? _buildResultsLeading(List<Comic>? visible) {
+    final buildSelectionLeading = widget.buildFavoriteSelectionLeading;
+    if (buildSelectionLeading == null || visible == null) {
+      return widget.leadingSliver;
+    }
+    final selection = _favoriteSelection;
+    if (selection == null) {
+      return buildSelectionLeading(
+        visible.isEmpty || _addingFavorites
+            ? null
+            : () => setState(() => _favoriteSelection = <Comic>{}),
+      );
+    }
+    final selected = _selectedComics(visible);
+    final allSelected = visible.isNotEmpty && visible.every(selection.contains);
+    return SliverAppbar(
+      leading: IconButton(
+        autofocus: true,
+        tooltip: 'Cancel'.tl,
+        icon: const Icon(Icons.close),
+        onPressed: _addingFavorites ? null : _stopFavoriteSelection,
+      ),
+      title: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: AlignmentDirectional.centerStart,
+        child: Semantics(
+          liveRegion: true,
+          child: Text('Selected @c comics'.tlParams({'c': selected.length})),
+        ),
+      ),
+      actions: [
+        IconButton(
+          tooltip: (allSelected ? 'Deselect all' : 'Select all').tl,
+          icon: Icon(allSelected ? Icons.deselect : Icons.select_all),
+          onPressed: _addingFavorites || visible.isEmpty
+              ? null
+              : () => setState(() {
+                  if (allSelected) {
+                    selection.clear();
+                  } else {
+                    selection.addAll(visible);
+                  }
+                }),
+        ),
+        IconButton(
+          tooltip: 'Add to favorites'.tl,
+          icon: const Icon(Icons.favorite_border),
+          onPressed: _addingFavorites || selected.isEmpty
+              ? null
+              : () => _addFavoriteSelection(selected),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildResultsGrid(
+    List<Comic> comics,
+    List<Comic>? visible, {
+    VoidCallback? onLastItemBuild,
+  }) {
+    final selection = _favoriteSelection;
+    return SliverGridComics(
+      comics: comics,
+      visibleComics: visible,
+      keywordScope: widget.keywordScope,
+      menuBuilder: widget.menuBuilder,
+      useFavoriteDisplaySettings: widget.useFavoriteDisplaySettings,
+      onLastItemBuild: onLastItemBuild,
+      selections: selection == null
+          ? null
+          : {for (final c in selection) c: true},
+      showSelectionIndicator: selection != null,
+      onTap: selection == null
+          ? null
+          : (comic, _) {
+              if (_addingFavorites) return;
+              setState(() {
+                if (!selection.remove(comic)) selection.add(comic);
+              });
+            },
+    );
+  }
+
   Widget _buildPageSelector() {
     return Row(
       children: [
         FilledButton(
-          onPressed: _page > 1
-              ? () {
-                  setState(() {
-                    _error = null;
-                    _page--;
-                  });
-                }
-              : null,
+          onPressed: _page > 1 ? () => _showPage(_page - 1) : null,
           child: Text("Back".tl),
         ).fixWidth(84),
         Expanded(
@@ -468,10 +770,7 @@ class ComicListState extends State<ComicList> {
                               } else {
                                 if (page > 0 &&
                                     (_maxPage == null || page <= _maxPage!)) {
-                                  setState(() {
-                                    _error = null;
-                                    _page = page;
-                                  });
+                                  _showPage(page);
                                 } else {
                                   context.showMessage(
                                     message: "Invalid page".tl,
@@ -503,12 +802,7 @@ class ComicListState extends State<ComicList> {
         ),
         FilledButton(
           onPressed: _page < (_maxPage ?? (_page + 1))
-              ? () {
-                  setState(() {
-                    _error = null;
-                    _page++;
-                  });
-                }
+              ? () => _showPage(_page + 1)
               : null,
           child: Text("Next".tl),
         ).fixWidth(84),
@@ -595,10 +889,20 @@ class ComicListState extends State<ComicList> {
 
   @override
   Widget build(BuildContext context) {
-    final type = GlobalPreferenceStore(
-      appdata.settings,
-    ).read(DiscoveryPreferences.comicListDisplayMode);
-    return type == 'paging' ? buildPagingMode() : buildContinuousMode();
+    Widget results() => _isPaging ? buildPagingMode() : buildContinuousMode();
+    if (widget.buildFavoriteSelectionLeading == null) return results();
+    return PopScope(
+      canPop: _favoriteSelection == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _favoriteSelection != null && !_addingFavorites) {
+          _stopFavoriteSelection();
+        }
+      },
+      child: ListenableBuilder(
+        listenable: appdata.settings,
+        builder: (_, _) => results(),
+      ),
+    );
   }
 
   Widget buildPagingMode() {
@@ -631,17 +935,18 @@ class ComicListState extends State<ComicList> {
         ],
       );
     }
+    final comics = _data[_page]!;
+    final visible = widget.buildFavoriteSelectionLeading == null
+        ? null
+        : _visibleComics(comics);
+    final leading = _buildResultsLeading(visible);
     return SmoothCustomScrollView(
       key: enablePageStorage ? PageStorageKey('scroll$_page') : null,
       controller: widget.controller,
       slivers: [
-        if (widget.leadingSliver != null) widget.leadingSliver!,
+        ?leading,
         if (_maxPage != 1) _buildSliverPageSelector(),
-        SliverGridComics(
-          comics: _data[_page] ?? const [],
-          menuBuilder: widget.menuBuilder,
-          useFavoriteDisplaySettings: widget.useFavoriteDisplaySettings,
-        ),
+        _buildResultsGrid(comics, visible),
         if (_data[_page]!.length > 6 && _maxPage != 1)
           _buildSliverPageSelector(),
         if (widget.trailingSliver != null) widget.trailingSliver!,
@@ -679,15 +984,19 @@ class ComicListState extends State<ComicList> {
         ],
       );
     }
+    final comics = _data.values.expand((page) => page).toList();
+    final visible = widget.buildFavoriteSelectionLeading == null
+        ? null
+        : _visibleComics(comics);
+    final leading = _buildResultsLeading(visible);
     return SmoothCustomScrollView(
       key: enablePageStorage ? PageStorageKey('scroll$_page') : null,
       controller: widget.controller,
       slivers: [
-        if (widget.leadingSliver != null) widget.leadingSliver!,
-        SliverGridComics(
-          comics: _data.values.expand((element) => element).toList(),
-          menuBuilder: widget.menuBuilder,
-          useFavoriteDisplaySettings: widget.useFavoriteDisplaySettings,
+        ?leading,
+        _buildResultsGrid(
+          comics,
+          visible,
           onLastItemBuild: () {
             if (_error == null &&
                 (_maxPage == null || _data.length < _maxPage!)) {

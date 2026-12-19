@@ -12,6 +12,7 @@ import 'package:venera_next/features/settings/network.dart';
 import 'package:venera_next/features/settings/explore_settings.dart';
 import 'package:venera_next/features/settings/app.dart';
 import 'package:venera_next/features/settings/reader.dart';
+import 'package:venera_next/features/settings/sponsors.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({this.initialPage = -1, super.key});
@@ -138,7 +139,14 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ),
                 const SizedBox(width: 24),
-                Text("Settings".tl, style: ts.s20),
+                Expanded(
+                  child: Text(
+                    "Settings".tl,
+                    style: ts.s20,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
           ),
@@ -172,8 +180,14 @@ class _SettingsPageState extends State<SettingsPage> {
           children: [
             Icon(icons[id]),
             const SizedBox(width: 16),
-            Text(name, style: ts.s16),
-            const Spacer(),
+            Expanded(
+              child: Text(
+                name,
+                style: ts.s16,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
             if (selected) const Icon(Icons.arrow_right),
           ],
         ),
@@ -198,8 +212,34 @@ class _SettingsPageState extends State<SettingsPage> {
 
     return ListView.builder(
       padding: EdgeInsets.zero,
-      itemCount: categories.length,
-      itemBuilder: (context, index) => buildItem(categories[index].tl, index),
+      itemCount: categories.length + 1,
+      itemBuilder: (context, index) => index == categories.length
+          ? buildSponsorBanner()
+          : buildItem(categories[index].tl, index),
+    );
+  }
+
+  Widget buildSponsorBanner() {
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.fromLTRB(12, 8, 12, 16),
+      child: Material(
+        color: colors.primaryContainer,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          leading: const Icon(Icons.favorite_border),
+          title: Text(
+            'Sponsor the project'.tl,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          subtitle: Text('Open source, free, ad-free. Donations optional.'.tl),
+          trailing: const Icon(Icons.chevron_right),
+          textColor: colors.onPrimaryContainer,
+          iconColor: colors.onPrimaryContainer,
+          onTap: () => context.to(() => const SponsorsPage()),
+        ),
+      ),
     );
   }
 

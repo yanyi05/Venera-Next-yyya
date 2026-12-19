@@ -10,6 +10,7 @@ class ReaderCropDialog extends StatefulWidget {
 
 class _ReaderCropDialogState extends State<ReaderCropDialog> {
   late String _mode = widget.initial.mode;
+  late String _swapSidesOn = widget.initial.swapSidesOn;
   late final _margins = [
     widget.initial.left,
     widget.initial.top,
@@ -48,6 +49,19 @@ class _ReaderCropDialogState extends State<ReaderCropDialog> {
                   onChanged: (value) => setState(() => _margins[i] = value),
                 ),
               ],
+            if (_mode == 'manual')
+              DropdownButtonFormField<String>(
+                initialValue: _swapSidesOn,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: '左右隔页互换'),
+                items: const [
+                  DropdownMenuItem(value: 'none', child: Text('不互换')),
+                  DropdownMenuItem(value: 'even', child: Text('偶数页互换左右')),
+                  DropdownMenuItem(value: 'odd', child: Text('奇数页互换左右')),
+                ],
+                onChanged: (value) =>
+                    setState(() => _swapSidesOn = value ?? 'none'),
+              ),
             const Text(
               '对本漫画生效。原文件和下载不会修改，关闭即可恢复。已设遮罩的图片、超过 1600 万像素的长图及动图保留原图。',
             ),
@@ -69,6 +83,7 @@ class _ReaderCropDialogState extends State<ReaderCropDialog> {
             top: _margins[1],
             right: _margins[2],
             bottom: _margins[3],
+            swapSidesOn: _swapSidesOn,
           ),
         ),
         child: const Text('应用'),

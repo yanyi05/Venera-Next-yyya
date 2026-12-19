@@ -20,6 +20,57 @@ void main() {
 
   for (final compact in [false, true]) {
     testWidgets(
+      'hidden chapter hints preserve prefetch anchors and chapter navigation; compact=$compact',
+      (tester) async {
+        final fixture = _Fixture(
+          chapter: 2,
+          showChapterDividers: false,
+          size: compact ? const Size(375, 667) : const Size(800, 600),
+          textScale: compact ? 2 : 1,
+        );
+        tester.view.physicalSize = fixture.size;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final previous = Completer<List<String>>();
+        fixture.load = (_, _) => previous.future;
+        try {
+          await fixture.mount(tester);
+          expect(find.text('Continue to Title 2'), findsNothing);
+          expect(fixture.loads, [1]);
+          Finder firstImage() => find.byWidgetPredicate(
+            (widget) =>
+                widget is ComicImage &&
+                widget.image is ReaderDisplayImageProvider &&
+                (widget.image as ReaderDisplayImageProvider).image.eid ==
+                    'id-2' &&
+                (widget.image as ReaderDisplayImageProvider).image.page == 1,
+          );
+          final before = tester.getRect(firstImage());
+          previous.complete(List.filled(3, fixture.imageKey));
+          await fixture.waitForImages(tester);
+          expect(tester.getRect(firstImage()).top, closeTo(before.top, .01));
+          expect(fixture.navigation.state.chapter, 2);
+          expect(fixture.navigation.toChapter(1), isTrue);
+          await fixture.waitForImages(tester);
+          expect(fixture.state.currentChapter, 1);
+          expect(fixture.state.currentPage, 1);
+          expect(find.text('Continue to Title 1'), findsNothing);
+          fixture.showChapterDividers = true;
+          await tester.pumpWidget(fixture.build());
+          await fixture.waitForImages(tester);
+          expect(find.text('Continue to Title 1'), findsOneWidget);
+          expect(fixture.navigation.state.chapter, 1);
+          expect(fixture.state.currentPage, 1);
+          expect(tester.takeException(), isNull);
+        } finally {
+          if (!previous.isCompleted) previous.complete([fixture.imageKey]);
+          await fixture.dispose(tester);
+        }
+      },
+    );
+
+    testWidgets(
       'chapter title exists before previous prefetch and does not shift the first image: compact=$compact',
       (tester) async {
         final fixture = _Fixture(
@@ -63,9 +114,9 @@ void main() {
   }
 
   testWidgets(
-    'waterfall hit preserves the displayed chapter and duplicate source index',
+    'waterfall image and margin hits preserve the displayed chapter and duplicate source index',
     (tester) async {
-      final fixture = _Fixture(shortPages: true);
+      final fixture = _Fixture(shortPages: true, sideMargin: 20);
       try {
         await fixture.mount(tester);
         for (var i = 0; i < 20 && !fixture.loads.contains(2); i++) {
@@ -80,6 +131,11 @@ void main() {
         state.itemScrollController.jumpTo(index: 3, alignment: 0.4);
         await fixture.waitForImages(tester);
         expect(state.currentChapter, 1);
+        final updates = fixture.updates;
+        for (var i = 0; i < 5; i++) {
+          state.onPositionChanged();
+        }
+        expect(fixture.updates, updates);
         final visible = state.imageStates
             .whereType<ComicImageState>()
             .where((image) => image.visibleInReader)
@@ -92,6 +148,9 @@ void main() {
             });
         final next = at('id-2', 1);
         final nextPoint = tester.getCenter(find.byWidget(next.widget));
+        final nextRead = state.getImageReadByOffset(nextPoint)!;
+        expect(nextRead.address.chapterId, 'id-2');
+        expect(nextRead.imageNumber, 1);
         await tester.runAsync(() => state.getImageByOffset(nextPoint));
         expect(fixture.reads.single.chapterId, 'id-2');
         expect(fixture.reads.single.imageKey, fixture.imageKey);
@@ -99,12 +158,43 @@ void main() {
         final current = at('id-1', 3);
         final point = tester.getCenter(find.byWidget(current.widget));
         expect(state.getImageIndexByOffset(point), 2);
+        final currentRead = state.getImageReadByOffset(point)!;
+        expect(currentRead.address.chapterId, 'id-1');
+        expect(currentRead.imageNumber, 3);
         await tester.runAsync(() => state.getImageByOffset(point));
         expect(fixture.reads.last.chapterId, 'id-1');
+        final reader = tester.getRect(find.byType(ReaderContinuousView));
+        for (final (image, chapter, index) in [
+          (current, 'id-1', 2),
+          (next, 'id-2', null),
+        ]) {
+          final imageBounds = tester.getRect(find.byWidget(image.widget));
+          for (final x in [reader.left + 4, reader.right - 4]) {
+            final marginPoint = Offset(x, imageBounds.center.dy);
+            expect(reader.contains(marginPoint), isTrue);
+            expect(imageBounds.contains(marginPoint), isFalse);
+            expect(state.getImageIndexByOffset(marginPoint), index);
+            final selected = state.getImageReadByOffset(marginPoint)!;
+            expect(selected.address.chapterId, chapter);
+            expect(selected.imageNumber, index == null ? 1 : index + 1);
+            await tester.runAsync(() => state.getImageByOffset(marginPoint));
+            expect(fixture.reads.last.chapterId, chapter);
+            expect(fixture.reads.last.imageKey, fixture.imageKey);
+          }
+        }
+        final divider = tester.getCenter(find.text('Continue to Title 2'));
+        expect(await state.getImageByOffset(divider), isNull);
+        expect(state.getImageReadByOffset(divider), isNull);
+        expect(state.getImageIndexByOffset(divider), isNull);
+        final outside = Offset(reader.left - 4, point.dy);
+        expect(await state.getImageByOffset(outside), isNull);
+        expect(state.getImageReadByOffset(outside), isNull);
+        expect(state.getImageIndexByOffset(outside), isNull);
         await tester.pumpWidget(const SizedBox());
         expect(await state.getImageByOffset(point), isNull);
+        expect(state.getImageReadByOffset(point), isNull);
         expect(state.getImageIndexByOffset(point), isNull);
-        expect(fixture.reads, hasLength(2));
+        expect(fixture.reads, hasLength(6));
       } finally {
         await fixture.dispose(tester);
       }
@@ -359,8 +449,10 @@ class _Fixture {
   _Fixture({
     int chapter = 1,
     this.shortPages = false,
+    this.sideMargin = 0,
     this.size = const Size(800, 600),
     this.textScale = 1.0,
+    this.showChapterDividers = true,
   }) {
     navigation =
         ReaderController(
@@ -378,8 +470,10 @@ class _Fixture {
 
   final directory = Directory.systemTemp.createTempSync('continuous-owner-');
   final bool shortPages;
+  final double sideMargin;
   final Size size;
   final double textScale;
+  bool showChapterDividers;
   var comicId = 'book';
   final reads = <ReaderImageAddress>[];
   late final File file = File('${directory.path}/page.png')
@@ -392,6 +486,7 @@ class _Fixture {
   ImageWork get imageWork => owners.last;
   late final ReaderController navigation;
   final loads = <int>[];
+  var updates = 0;
   final loading = <int, List<bool>>{};
   Future<List<String>> Function(int, RequestScope)? load;
   ContinuousModeState get state => viewport.current! as ContinuousModeState;
@@ -429,11 +524,12 @@ class _Fixture {
           invertSplit: false,
           scrollSpeed: 1,
           limitImageWidth: false,
-          sideMargin: 0,
+          sideMargin: sideMargin,
           doubleTapCollect: false,
           centerLongPressZoom: true,
           sourceKey: null,
           comicId: comicId,
+          showChapterDividers: showChapterDividers,
         ),
         navigation: navigation,
         loadChapter: (chapter, scope) {
@@ -443,7 +539,7 @@ class _Fixture {
         chapterId: (chapter) => 'id-$chapter',
         chapterTitle: (chapter) => 'Title $chapter',
         onViewportChanged: viewport.update,
-        onUpdate: () {},
+        onUpdate: () => updates++,
         onFloatingButton: (_) {},
         onCollectImage: () {},
         onActiveChapterChanged: () {},

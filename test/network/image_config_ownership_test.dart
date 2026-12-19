@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -17,6 +16,9 @@ import 'package:venera_next/foundation/operation_failure.dart';
 import 'package:venera_next/network/image_loading_config.dart';
 import 'package:venera_next/network/images.dart';
 import 'package:venera_next/network/request_scope.dart';
+import 'package:venera_next/network/shared_image_requests.dart';
+
+import '../support/quickjs_test_environment.dart';
 
 class _CancelOnInspectMap extends MapBase<String, dynamic> {
   _CancelOnInspectMap(this.valuesByKey, this.cancel);
@@ -46,28 +48,6 @@ class _CancelOnInspectMap extends MapBase<String, dynamic> {
   dynamic remove(Object? key) => valuesByKey.remove(key);
 }
 
-bool _quickJsAvailable() {
-  try {
-    if (Platform.isWindows) {
-      final build = Directory('build/windows/x64/runner/Release').absolute.path;
-      if (File('$build/flutter_windows.dll').existsSync()) {
-        DynamicLibrary.open('$build/flutter_windows.dll');
-        DynamicLibrary.open('$build/flutter_qjs_plugin.dll');
-      }
-    }
-    DynamicLibrary.open(
-      Platform.isWindows
-          ? 'flutter_qjs_plugin.dll'
-          : Platform.isLinux
-          ? 'libflutter_qjs_plugin.so'
-          : 'flutter_qjs.framework/flutter_qjs',
-    );
-    return true;
-  } catch (_) {
-    return false;
-  }
-}
-
 class _Callback extends JSInvokable {
   _Callback(this.callback, {this.cleanupError});
 
@@ -92,7 +72,7 @@ class _Callback extends JSInvokable {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  final nativeAvailable = _quickJsAvailable();
+  final nativeAvailable = quickJsTestAvailable();
   setUpAll(() async {
     if (Platform.isWindows || Platform.isLinux) await rhttp.Rhttp.init();
   });
@@ -126,13 +106,19 @@ void main() {
       request.response.statusCode = request.uri.path == '/fail'
           ? HttpStatus.serviceUnavailable
           : HttpStatus.ok;
-      request.response.add([1, 2, 3]);
+      if (request.uri.path == '/empty' ||
+          (request.uri.path == '/recover-cover' && requests.length == 1)) {
+        request.response.headers.contentType = ContentType.html;
+        request.response.contentLength = 0;
+      } else {
+        request.response.add([1, 2, 3]);
+      }
       unawaited(request.response.close());
     });
   });
 
   tearDown(() async {
-    ImageDownloader.cancelAllLoadingImages();
+    await ImageDownloader.cancelAllLoadingImages();
     ImageDownloader.configureSourceImageLoading();
     CacheManager.instance = previousCache;
     App.isInitialized = previousInitialized;
@@ -152,6 +138,199 @@ void main() {
       'comic',
       'episode',
     ).toList();
+  }
+
+  test(
+    'thumbnail failure can switch URL and transfers callback ownership',
+    () async {
+      final initialResponse = _Callback((args) => args.single);
+      final recoveredResponse = _Callback((args) => args.single);
+      final recover = _Callback(
+        (_) => {'url': url('/ok'), 'onResponse': recoveredResponse},
+      );
+      final original = url('/empty');
+      ImageDownloader.configureSourceImageLoading(
+        thumbnailLoadingConfig: (_, _) => {
+          'onResponse': initialResponse,
+          'onLoadFailed': recover,
+        },
+      );
+      final result = await ImageDownloader.loadThumbnail(
+        original,
+        'source',
+        'comic',
+      ).toList();
+      expect(result.last.imageBytes, [1, 2, 3]);
+      expect(requests, ['/empty', '/ok']);
+      expect(
+        [initialResponse.calls, recover.calls, recoveredResponse.calls],
+        [1, 1, 1],
+      );
+      expect(
+        [
+          initialResponse.releases,
+          recover.releases,
+          recoveredResponse.releases,
+        ],
+        [1, 1, 1],
+      );
+      expect(
+        await (await cache.findCache('$original@source@comic'))!.readAsBytes(),
+        [1, 2, 3],
+      );
+    },
+  );
+
+  test(
+    'thumbnail self-recovery stops at its request budget and frees aliases once',
+    () async {
+      late _Callback recover;
+      recover = _Callback(
+        (_) => {'url': url('/empty'), 'onLoadFailed': recover},
+      );
+      ImageDownloader.configureSourceImageLoading(
+        thumbnailLoadingConfig: (_, _) => {'onLoadFailed': recover},
+      );
+      final original = url('/empty');
+      await expectLater(
+        ImageDownloader.loadThumbnail(original, 'source', 'comic').toList(),
+        throwsA(isA<OperationFailure>()),
+      );
+      expect(requests, ['/empty', '/empty', '/empty']);
+      expect(recover.calls, 2);
+      expect(recover.releases, 1);
+      expect(await cache.findCache('$original@source@comic'), isNull);
+    },
+  );
+
+  test('cover indirection shares the thumbnail recovery budget', () async {
+    final outer = _Callback((_) => {'url': url('/ok')});
+    late _Callback inner;
+    inner = _Callback((_) => {'url': url('/empty'), 'onLoadFailed': inner});
+    ImageDownloader.configureSourceImageLoading(
+      thumbnailLoadingConfig: (_, image) => {
+        'onLoadFailed': image.startsWith('cover.') ? outer : inner,
+      },
+      thumbnailCover: (_, _) => url('/empty'),
+    );
+    await expectLater(
+      ImageDownloader.loadThumbnail(
+        'cover.fixture',
+        'source',
+        'comic',
+      ).toList(),
+      throwsA(isA<OperationFailure>()),
+    );
+    expect(requests, ['/empty', '/empty', '/empty']);
+    expect([outer.calls, inner.calls], [0, 2]);
+    expect([outer.releases, inner.releases], [1, 1]);
+  });
+
+  test(
+    'thumbnail cancellation drains and releases a late recovery configuration',
+    () async {
+      final started = Completer<void>();
+      final next = Completer<Map<String, dynamic>>();
+      final recover = _Callback((_) {
+        started.complete();
+        return next.future;
+      });
+      final lateResponse = _Callback(
+        (_) => throw StateError('Late response invoked'),
+      );
+      ImageDownloader.configureSourceImageLoading(
+        thumbnailLoadingConfig: (_, _) => {'onLoadFailed': recover},
+      );
+      final errors = <Object>[];
+      final subscription = ImageDownloader.loadThumbnail(
+        url('/empty'),
+        'source',
+        'comic',
+      ).listen((_) {}, onError: errors.add);
+      await started.future;
+      var finished = false;
+      final cancelling = subscription.cancel();
+      unawaited(cancelling.then((_) => finished = true));
+      await pumpEventQueue();
+      expect(finished, isFalse);
+      next.complete({'url': url('/ok'), 'onResponse': lateResponse});
+      await cancelling;
+      expect([recover.calls, lateResponse.calls], [1, 0]);
+      expect([recover.releases, lateResponse.releases], [1, 1]);
+      expect(requests, ['/empty']);
+    },
+  );
+
+  test(
+    'thumbnail recovery cannot hide a configuration cleanup failure',
+    () async {
+      final cleanup = StateError('release failed');
+      final initialResponse = _Callback((_) => <int>[], cleanupError: cleanup);
+      final nextResponse = _Callback((args) => args.single);
+      final recover = _Callback(
+        (_) => {'url': url('/ok'), 'onResponse': nextResponse},
+      );
+      ImageDownloader.configureSourceImageLoading(
+        thumbnailLoadingConfig: (_, _) => {
+          'onResponse': initialResponse,
+          'onLoadFailed': recover,
+        },
+      );
+      await expectLater(
+        ImageDownloader.loadThumbnail(url('/ok'), 'source', 'comic').toList(),
+        throwsA(isA<ImageLoadingConfigCleanupFailure>()),
+      );
+      expect(requests, ['/ok']);
+      expect(
+        [initialResponse.releases, recover.releases, nextResponse.releases],
+        [1, 1, 1],
+      );
+      expect(nextResponse.calls, 0);
+    },
+  );
+
+  for (final emptyAfterTransform in [false, true]) {
+    test(
+      'an empty thumbnail is not cached and can recover: transform=$emptyAfterTransform',
+      () async {
+        final path = emptyAfterTransform ? '/ok' : '/recover-cover';
+        final imageUrl = url(path);
+        final key = '$imageUrl@source@comic';
+        await cache.writeCache(key, []);
+        if (emptyAfterTransform) {
+          ImageDownloader.configureSourceImageLoading(
+            thumbnailLoadingConfig: (_, _) => {
+              'onResponse': _Callback((_) => <int>[]),
+            },
+          );
+        }
+        Stream<ImageDownloadProgress> load() =>
+            ImageDownloader.loadThumbnail(imageUrl, 'source', 'comic');
+
+        await expectLater(
+          load().firstWhere((event) => event.imageBytes != null),
+          throwsA(
+            isA<OperationFailure>().having(
+              (failure) => failure.message,
+              'message',
+              'Error: Empty response body.',
+            ),
+          ),
+        );
+        final cachedFiles = Directory(
+          '${directory.path}/cache',
+        ).list(recursive: true).where((entry) => entry is File);
+        expect(await cachedFiles.isEmpty, isTrue);
+
+        ImageDownloader.configureSourceImageLoading();
+        final image = await load().firstWhere(
+          (event) => event.imageBytes != null,
+        );
+        expect(image.imageBytes, [1, 2, 3]);
+        expect(await (await cache.findCache(key))!.readAsBytes(), [1, 2, 3]);
+        expect(requests, [path, path]);
+      },
+    );
   }
 
   test(
@@ -312,29 +491,38 @@ void main() {
           ).listen(events.add, onError: errors.add);
           await started.future;
           final cancelling = subscription.cancel();
+          final expectedCleanupFailure = isA<ImageLoadingConfigFailure>()
+              .having(
+                (failure) => failure.cause,
+                'rejected graph',
+                same(rejected),
+              )
+              .having(
+                (failure) =>
+                    failure.cleanupFailure.failures.map((entry) => entry.error),
+                'late cleanup failure',
+                [same(orphanCleanup)],
+              );
           final observed = cleanupFails
-              ? expectLater(
-                  cancelling,
-                  throwsA(
-                    isA<ImageLoadingConfigFailure>()
-                        .having(
-                          (failure) => failure.cause,
-                          'rejected graph',
-                          same(rejected),
-                        )
-                        .having(
-                          (failure) => failure.cleanupFailure.failures.map(
-                            (entry) => entry.error,
-                          ),
-                          'late cleanup failure',
-                          [same(orphanCleanup)],
-                        ),
-                  ),
-                )
+              ? expectLater(cancelling, throwsA(expectedCleanupFailure))
               : expectLater(cancelling, completes);
           await pumpEventQueue();
           rejectedResult.completeError(rejected);
           await observed;
+          if (cleanupFails) {
+            // Cancellation failures remain queued for the shutdown drain,
+            // including failures already observed by the subscription owner.
+            await expectLater(
+              ImageDownloader.cancelAllLoadingImages(),
+              throwsA(
+                isA<SharedImageRequestFailure>().having(
+                  (failure) => failure.failures.map((entry) => entry.error),
+                  'retained cancellation failure',
+                  [expectedCleanupFailure],
+                ),
+              ),
+            );
+          }
           expect(
             [response.releases, retry.releases, orphan.releases],
             [1, 1, 1],
@@ -758,13 +946,13 @@ void main() {
       () async {
         final response = _Callback((_) => <int>[8, 9]);
         final unused = _Callback(
-          (_) => throw StateError('Unexpected thumbnail retry'),
+          (_) => throw StateError('Unexpected unsupported callback'),
         );
         ImageDownloader.configureSourceImageLoading(
           thumbnailLoadingConfig: (_, _) => {
             'url': url(succeeds ? '/ok' : '/fail'),
             'onResponse': response,
-            'onLoadFailed': unused,
+            'unsupported': unused,
             'extra': [response, unused],
           },
         );

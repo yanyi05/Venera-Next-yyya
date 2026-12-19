@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_next/components/application_update_prompt.dart';
+import 'package:venera_next/components/application_update_dialog.dart';
 import 'package:venera_next/components/tv_navigation.dart';
 import 'package:venera_next/components/window_frame.dart';
 import 'package:venera_next/features/settings/about.dart';
@@ -118,7 +119,7 @@ void main() {
   for (final brightness in Brightness.values) {
     for (final size in [const Size(375, 812), const Size(812, 375)]) {
       testUpdateWidgets(
-        'HarmonyOS update uses the release page and explains same-key signing; $brightness $size',
+        'HarmonyOS update explains same-key signing; $brightness $size',
         (tester) async {
           tester.view.physicalSize = size;
           tester.view.devicePixelRatio = 1;
@@ -153,12 +154,12 @@ void main() {
           adapter.released.complete();
           await tester.pumpAndSettle();
           const notice =
-              'HarmonyOS beta 2.0.0 is available. Open the release page, choose the unsigned HAP, and sign it with your existing key to upgrade.';
+              'Save the unsigned HAP and sign it with your existing key before upgrading. Keep the same signing identity to preserve app data.';
           final content = find.text(notice);
           expect(content, findsOneWidget);
           final scroll = find.descendant(
-            of: find.byType(AlertDialog),
-            matching: find.byType(SingleChildScrollView),
+            of: find.byType(ApplicationUpdateDialog),
+            matching: find.byType(CustomScrollView),
           );
           expect(scroll, findsOneWidget);
           await tester.drag(scroll, const Offset(0, -1000));
@@ -402,6 +403,29 @@ void main() {
     },
   );
 
+  testUpdateWidgets(
+    'rate limited update explains retry and a later check succeeds',
+    (tester) async {
+      await tester.pumpWidget(app(const AboutSettings()));
+      await tester.tap(find.text('Check'));
+      await waitFor(tester, () => adapter.entered.isCompleted);
+      adapter.complete({'message': 'API rate limit exceeded'}, status: 429);
+      adapter.released.complete();
+      await tester.pumpAndSettle();
+      expect(messages, [
+        'Failed to check for updates\nGitHub request limit reached. Please try again later.',
+      ]);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      adapter = ApplicationUpdateAdapter()..released.complete();
+      await tester.tap(find.text('Check'));
+      await waitFor(tester, () => adapter.entered.isCompleted);
+      adapter.complete({'tag_name': 'v2.0.0'});
+      await tester.pumpAndSettle();
+      expect(find.text('New version available'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   for (final brightness in Brightness.values) {
     testUpdateWidgets(
       'TV update dialog identifies the correct APK in ${brightness.name}',
@@ -428,9 +452,7 @@ void main() {
         adapter.released.complete();
         await tester.pumpAndSettle();
         expect(
-          find.text(
-            'TV version 2.0.0 is available. Open the release page and choose an android-tv APK.',
-          ),
+          find.text('A new TV version 2.0.0 is available.'),
           findsOneWidget,
         );
         expect(tester.takeException(), isNull);

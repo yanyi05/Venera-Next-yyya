@@ -18,3 +18,15 @@ If **Limit image width** is enabled, that limit is applied first, then the side 
 Both margins and the width limit follow comic-specific, device-specific, then global settings in priority order. Adjusting margins during reading updates the layout immediately. Set the value back to 0% to remove the extra margins; the existing width limit still applies.
 
 The current chapter and page are retained. Pinch zoom remains available for temporarily viewing details; use side margins for a persistent smaller strip layout.
+
+In Continuous or Waterfall reading, right-clicking the blank side margins of a visible image row can also save or copy that original image. When several images are visible, selection follows the row under the pointer and retains the image's actual chapter. Chapter dividers and areas outside the reader do not select an image.
+
+## Crop white side borders
+
+In vertical Continuous or Waterfall mode, open **Crop white side borders** in the reader settings and choose **Manual** or **Off** for the current comic. Upgrading turns off any automatic cropping from earlier versions.
+
+In **Manual**, drag either edge on the original page preview or adjust its slider. Use the page arrows to check nearby images in the current chapter, then save the crop for this comic. Each page uses the saved percentages of its original width, up to 45% per side. **Restore full page** resets both edges. **Off** also displays the full page.
+
+When the wider binding margin alternates between left and right, turn on **Swap crop sides every other page**. Adjust both sides on the current preview and check the next or previous original page before saving. The count starts at the first original image of each chapter. A split spread counts as one image.
+
+**Split dual pages** uses the spread's original midpoint and displays both halves at the same scale. The right page goes first by default. The reading settings can swap the order. Cropping works with side margins and the width limit. Downloads, saved images, and exports use the full original.

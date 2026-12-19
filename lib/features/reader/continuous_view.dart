@@ -19,6 +19,7 @@ import 'package:venera_next/features/reader/auto_reading.dart';
 import 'package:venera_next/features/reader/waterfall_flow.dart';
 import 'package:venera_next/foundation/context.dart';
 import 'package:venera_next/foundation/image_provider/reader_image.dart';
+import 'package:venera_next/foundation/reader_border_crop.dart';
 import 'package:venera_next/foundation/translations.dart';
 import 'package:venera_next/foundation/widget_utils.dart';
 import 'package:venera_next/features/reader/waterfall_controller.dart';
@@ -26,6 +27,7 @@ import 'package:venera_next/features/reader/waterfall_controller.dart';
 import 'continuous_data.dart';
 import 'continuous_scroll.dart';
 import 'current_image.dart';
+import 'image_read.dart';
 import 'display_image_provider.dart';
 import 'reader_controller.dart';
 import 'reader_viewport.dart';
@@ -85,6 +87,7 @@ class ReaderContinuousView extends StatefulWidget {
 class ContinuousModeState extends State<ReaderContinuousView>
     implements
         ReaderImageViewController,
+        ReaderScrollNavigationViewport,
         AutoReadingViewport,
         AutoReadingImageViewport {
   late var _imageDownloads = ReaderImageDownloads(work: widget.imageWork);
@@ -106,6 +109,7 @@ class ContinuousModeState extends State<ReaderContinuousView>
   bool _positionUpdateScheduled = false;
   ContinuousScrollController? _scrollController;
   bool _disposed = false;
+  late bool _reserveResumeSpace;
   Timer? _initialCacheTimer;
   Timer? _scrollActivityTimer;
   ScrollPosition? _smoothPosition;
@@ -247,20 +251,84 @@ class ContinuousModeState extends State<ReaderContinuousView>
     final insertedCount = await waterfall.ensureBefore(
       current: current,
       threshold: math.max(preCacheCount, 1),
+      beforeInsert: _waitForScrollIdle,
     );
     if (!isCurrent() || insertedCount == 0) {
       return;
     }
+    // The fetch may finish after the user has moved to a different page.
+    // Item positions still describe the old list until its next layout.
+    ItemPosition? anchor;
+    for (final item in itemPositionsListener.itemPositions.value) {
+      if (item.index > 0 &&
+          item.itemTrailingEdge > 0 &&
+          item.itemLeadingEdge < 1 &&
+          (anchor == null || item.index < anchor.index)) {
+        anchor = item;
+      }
+    }
+    final anchorIndex = anchor?.index ?? current;
+    final anchorAlignment = anchor?.itemLeadingEdge ?? 0;
+    _scrollController?.resetLayoutAnchor();
     _isRestoringPrependedSegmentPosition = true;
     setState(() {});
     SchedulerBinding.instance.addPostFrameCallback((_) {
       if (!isCurrent()) return;
-      itemScrollController.jumpTo(index: current + insertedCount);
+      itemScrollController.jumpTo(
+        index: anchorIndex + insertedCount,
+        alignment: anchorAlignment,
+      );
       SchedulerBinding.instance.addPostFrameCallback((_) {
         if (isCurrent()) {
           _isRestoringPrependedSegmentPosition = false;
         }
       });
+    });
+  }
+
+  Future<void> _waitForScrollIdle(RequestScope scope) async {
+    while (mounted && _scrollController?.hasClients == true) {
+      scope.check();
+      final scrolling = _scrollController!.position.isScrollingNotifier;
+      if (!scrolling.value) return;
+      final idle = Completer<void>();
+      void changed() {
+        if (!scrolling.value && !idle.isCompleted) idle.complete();
+      }
+
+      scrolling.addListener(changed);
+      try {
+        await scope.run(() => idle.future);
+      } finally {
+        scrolling.removeListener(changed);
+      }
+      // Drag-to-ballistic transitions can publish a transient idle state.
+    }
+    scope.check();
+  }
+
+  bool _canAnchorFlowImage(int index) {
+    if (_isRestoringPrependedSegmentPosition ||
+        _isNavigatingWaterfallLocation) {
+      return false;
+    }
+    final ref = _imageRefAt(index);
+    if (ref == null) return false;
+    final pending = navigation.state.pendingPage;
+    if (pending != null &&
+        (ref.position.chapter != currentChapter ||
+            ref.position.imageNumber != pending)) {
+      return false;
+    }
+    final isTarget =
+        ref.position.chapter == currentChapter &&
+        ref.position.imageNumber == (pending ?? currentPage);
+    return imageStates.whereType<ComicImageState>().any((state) {
+      final image = (state.widget.image as ReaderDisplayImageProvider).image;
+      return (state.readyForAutoReading || isTarget) &&
+          image.eid == ref.position.chapterId &&
+          image.page == ref.position.imageNumber &&
+          image.imageKey == ref.imageKey;
     });
   }
 
@@ -340,6 +408,7 @@ class ContinuousModeState extends State<ReaderContinuousView>
     if (index == null) return;
     var imageRef = _imageRefAt(index);
     if (imageRef == null) return;
+    _scrollController?.resetLayoutAnchor();
     _isNavigatingWaterfallLocation = true;
     setState(() {
       _setReaderLocation(imageRef);
@@ -361,8 +430,10 @@ class ContinuousModeState extends State<ReaderContinuousView>
 
   @override
   void initState() {
+    _reserveResumeSpace = currentPage > 1;
     _scrollController = ContinuousScrollController(
       itemPositionsListener.itemPositions,
+      canAnchor: _canAnchorFlowImage,
       onPositionChanged: () {
         _smoothPosition = null;
         _smoothGeneration++;
@@ -404,6 +475,8 @@ class ContinuousModeState extends State<ReaderContinuousView>
       _imageDownloads = ReaderImageDownloads(work: widget.imageWork);
       unawaited(_waterfall.dispose());
       _waterfall = _createWaterfall();
+      _scrollController?.resetLayoutAnchor();
+      _reserveResumeSpace = currentPage > 1;
       _isRestoringPrependedSegmentPosition = false;
       _isNavigatingWaterfallLocation = false;
       _releaseWaterfallLoading?.call();
@@ -453,7 +526,15 @@ class ContinuousModeState extends State<ReaderContinuousView>
     SchedulerBinding.instance.ensureVisualUpdate();
   }
 
-  Iterable<({int index, Rect bounds, bool loading, bool fullyVisible})>
+  Iterable<
+    ({
+      int index,
+      ReaderImageProvider image,
+      Rect bounds,
+      bool loading,
+      bool fullyVisible,
+    })
+  >
   _visibleImageBounds(RenderBox viewport) sync* {
     // A distant scroll can mount a second, hidden list for its crossfade.
     // Match the active scroll owner, not cached indices that can predate a resize.
@@ -503,6 +584,7 @@ class ContinuousModeState extends State<ReaderContinuousView>
       final visible = bounds.intersect(Offset.zero & viewport.size);
       yield (
         index: index,
+        image: image,
         bounds: bounds,
         loading:
             state is ComicImageState &&
@@ -542,13 +624,27 @@ class ContinuousModeState extends State<ReaderContinuousView>
     // a fully visible decoded page before its real image geometry is known.
     final keepDecodedPage =
         current != null && current.fullyVisible && !current.loading;
-    final page = resolveCurrentReaderImage(
-      images: visible
-          .where((image) => !keepDecodedPage || !image.loading)
-          .map((image) => (index: image.index, bounds: image.bounds)),
-      viewport: viewportBounds,
-      currentIndex: currentIndex,
-    );
+    final scrolling =
+        _scrollController?.hasClients == true &&
+        _scrollController!.position.isScrollingNotifier.value;
+    if (_reserveResumeSpace &&
+        (scrolling ||
+            (current != null && visible.every((image) => !image.loading)))) {
+      setState(() => _reserveResumeSpace = false);
+    }
+    // An idle placeholder must not rewrite the requested page from temporary
+    // dimensions. Gestures and explicit navigation can still change location.
+    final keepLoadingPage =
+        current?.loading == true && fingers == 0 && !scrolling;
+    final page = keepLoadingPage
+        ? currentIndex
+        : resolveCurrentReaderImage(
+            images: visible
+                .where((image) => !keepDecodedPage || !image.loading)
+                .map((image) => (index: image.index, bounds: image.bounds)),
+            viewport: viewportBounds,
+            currentIndex: currentIndex,
+          );
     if (page == null) return;
     var imageRef = _imageRefAt(page);
     if (imageRef == null) return;
@@ -557,8 +653,11 @@ class ContinuousModeState extends State<ReaderContinuousView>
           _isNavigatingWaterfallLocation) {
         return;
       }
-      _setReaderLocation(imageRef);
-      widget.onUpdate();
+      if (imageRef.position.chapter != currentChapter ||
+          imageRef.position.imageNumber != currentPage) {
+        _setReaderLocation(imageRef);
+        widget.onUpdate();
+      }
     } else if (page != currentPage) {
       navigation.reportPage(page);
       widget.onUpdate();
@@ -665,6 +764,7 @@ class ContinuousModeState extends State<ReaderContinuousView>
               finalImage.position.chapter != currentChapter) {
             // Short error placeholders can expose the final chapter before
             // scrolling moves the active location into that chapter.
+            _scrollController?.resetLayoutAnchor();
             itemScrollController.jumpTo(index: lastIndex);
             _setReaderLocation(finalImage);
             return AutoReadingStep.advanced;
@@ -862,6 +962,7 @@ class ContinuousModeState extends State<ReaderContinuousView>
     if (!crossChapter || !imageRef.isFirstInSegment) {
       return const SizedBox();
     }
+    if (!data.showChapterDividers) return const SizedBox(height: 8);
     // The first loaded segment is not stable: prefetch can prepend an earlier
     // chapter. Always reserve its title before any image finishes decoding.
     return Padding(
@@ -925,9 +1026,19 @@ class ContinuousModeState extends State<ReaderContinuousView>
     return false;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    Widget widget = ScrollablePositionedList.builder(
+  Widget _buildFlowList(BuildContext context, BoxConstraints viewport) {
+    // Keep the saved page's leading edge reachable while the short placeholders
+    // at the end of a chapter are being replaced by images of known size.
+    final padding = !_reserveResumeSpace
+        ? null
+        : switch ((data.vertical, data.reverse)) {
+            (true, false) => EdgeInsets.only(bottom: viewport.maxHeight),
+            (true, true) => EdgeInsets.only(top: viewport.maxHeight),
+            (false, false) => EdgeInsets.only(right: viewport.maxWidth),
+            (false, true) => EdgeInsets.only(left: viewport.maxWidth),
+          };
+    return ScrollablePositionedList.builder(
+      padding: padding,
       initialScrollIndex: currentPage,
       itemScrollController: itemScrollController,
       itemPositionsListener: itemPositionsListener,
@@ -935,11 +1046,14 @@ class ContinuousModeState extends State<ReaderContinuousView>
       addSemanticIndexes: false,
       scrollDirection: data.vertical ? Axis.vertical : Axis.horizontal,
       reverse: data.reverse,
-      physics: isCTRLPressed || _isMouseScrolling || disableScroll
-          ? const NeverScrollableScrollPhysics()
-          : isZoomedIn
-          ? const ClampingScrollPhysics()
-          : const BouncingScrollPhysics(),
+      physics: ContinuousLayoutPhysics(
+        controller: _scrollController!,
+        parent: isCTRLPressed || _isMouseScrolling || disableScroll
+            ? const NeverScrollableScrollPhysics()
+            : isZoomedIn
+            ? const ClampingScrollPhysics()
+            : const BouncingScrollPhysics(),
+      ),
       itemBuilder: (context, index) {
         return ContinuousScrollAnchor(
           controller: _scrollController!,
@@ -948,16 +1062,19 @@ class ContinuousModeState extends State<ReaderContinuousView>
         );
       },
     );
+  }
 
-    widget = ScrollConfiguration(
+  @override
+  Widget build(BuildContext context) {
+    final list = ScrollConfiguration(
       behavior: const MaterialScrollBehavior().copyWith(
         scrollbars: false,
         dragDevices: _kTouchLikeDeviceTypes,
       ),
-      child: widget,
+      child: LayoutBuilder(builder: _buildFlowList),
     );
 
-    return _buildReaderGestures(context, widget);
+    return _buildReaderGestures(context, list);
   }
 
   Widget _buildFlowItem(BuildContext context, int index) {
@@ -978,6 +1095,12 @@ class ContinuousModeState extends State<ReaderContinuousView>
       width = double.infinity;
     }
 
+    final address = ReaderImageAddress(
+      imageKey: imageRef.imageKey,
+      sourceKey: data.sourceKey,
+      comicId: data.comicId,
+      chapterId: imageRef.position.chapterId,
+    );
     final image = ReaderImageProvider(
       imageRef.imageKey,
       data.sourceKey,
@@ -988,14 +1111,10 @@ class ContinuousModeState extends State<ReaderContinuousView>
       reloadRevision:
           data.imageRevisions['${imageRef.imageKey}@${data.sourceKey}@${data.comicId}@${imageRef.position.chapterId}'] ??
           data.imageRefreshRevision,
-      crop: ReaderImageTools.cropForImage(
-        ReaderImageAddress(
-          imageKey: imageRef.imageKey,
-          sourceKey: data.sourceKey,
-          comicId: data.comicId,
-          chapterId: imageRef.position.chapterId,
-        ),
+      crop: ReaderImageTools.pixelCropForImage(
+        address,
         data.crop,
+        imageNumber: imageRef.position.imageNumber,
       ),
       diagnostics: widget.imageWork.diagnostics,
       decodePixelBudget: data.decodePixelBudget,
@@ -1011,14 +1130,20 @@ class ContinuousModeState extends State<ReaderContinuousView>
         splitWideImage: _splitWideImages,
         splitWideImageInvert: _splitWideImagesInvert,
         showImageDimensions: data.showImageDimensions,
-        maskAddress: ReaderImageAddress(
-          imageKey: imageRef.imageKey,
-          sourceKey: data.sourceKey,
-          comicId: data.comicId,
-          chapterId: imageRef.position.chapterId,
-        ),
+        maskAddress: address,
+        manualBorderCrop:
+            ReaderImageTools.renderInsetsForImage(
+              address,
+              data.crop,
+              imageNumber: imageRef.position.imageNumber,
+            ) ??
+            (data.vertical && data.borderCrop.mode == ReaderBorderCropMode.manual
+                ? data.borderCrop.insetsForPage(imageRef.position.imageNumber)
+                : null),
         onInit: (state) => imageStates.add(state),
         onDispose: (state) => imageStates.remove(state),
+        // A cached or failed image can keep the placeholder's exact size.
+        onLoadSettled: _reserveResumeSpace ? _schedulePositionUpdate : null,
       ),
     );
 
@@ -1223,6 +1348,7 @@ class ContinuousModeState extends State<ReaderContinuousView>
   @override
   Future<void> animateToPage(int page) async {
     if (_disposed || !mounted) return;
+    _scrollController?.resetLayoutAnchor();
     final controller = navigation;
     var index = _waterfallIndexOfChapterPage(currentChapter, page) ?? page;
     await itemScrollController.scrollTo(
@@ -1299,9 +1425,99 @@ class ContinuousModeState extends State<ReaderContinuousView>
   @override
   void toPage(int page) {
     if (_disposed || !mounted) return;
+    _scrollController?.resetLayoutAnchor();
     var index = _waterfallIndexOfChapterPage(currentChapter, page) ?? page;
     itemScrollController.jumpTo(index: index);
     _futurePosition = null;
+  }
+
+  @override
+  bool get scrollsByPage => data.vertical;
+
+  @override
+  bool scrollPage(bool forward, {required bool animated}) {
+    if (_disposed || !mounted || navigation.isDisposed || !scrollsByPage) {
+      return false;
+    }
+    final scroll = _scrollController;
+    // A temporarily unavailable viewport is not the end of a chapter. Consume
+    // the turn so volume input cannot fall through to chapter navigation.
+    if (scroll == null ||
+        scroll.positions.length != 1 ||
+        navigation.content.isLoading ||
+        _isRestoringPrependedSegmentPosition ||
+        _isNavigatingWaterfallLocation ||
+        isLongPressing ||
+        fingers > 1) {
+      return true;
+    }
+    final position = scroll.position;
+    if (!position.hasPixels ||
+        !position.hasContentDimensions ||
+        position.viewportDimension <= 0) {
+      return true;
+    }
+    final scale = (photoViewController.scale ?? 1.0).clamp(1.0, 2.5);
+    final distance = position.viewportDimension * 0.85;
+    final target = (position.pixels + (forward ? distance : -distance) / scale)
+        .clamp(position.minScrollExtent, position.maxScrollExtent);
+    scroll.resetLayoutAnchor();
+    _smoothGeneration++;
+    _futurePosition = null;
+    if ((target - position.pixels).abs() <= 0.5) {
+      if (imageStates.whereType<ComicImageState>().any(
+        (image) =>
+            image.visibleInReader &&
+            image.autoReadingImageState == AutoReadingImageState.loading,
+      )) {
+        return true;
+      }
+      // Zoom clips the list's top/bottom even at a scroll boundary. Reveal that
+      // remaining part before acknowledging the end to volume navigation.
+      final pan = photoViewController.position;
+      final overflow = position.viewportDimension * (scale - 1) / 2;
+      final remaining = overflow + (forward ? pan.dy : -pan.dy);
+      if (remaining > 0.5) {
+        final shift = math.min(distance, remaining);
+        photoViewController.updateMultiple(
+          position: pan.translate(0, forward ? -shift : shift),
+        );
+        return true;
+      }
+      if (forward &&
+          crossChapter &&
+          _waterfallFlow.lastChapter! < data.maxChapter &&
+          _waterfall.afterError == null) {
+        unawaited(_ensureWaterfallImagesAfter(_flowImageCount));
+        return true;
+      }
+      return false;
+    }
+    if (!animated || MediaQuery.disableAnimationsOf(context)) {
+      scroll.jumpTo(target);
+    } else {
+      final chapter = currentChapter;
+      unawaited(
+        position
+            .animateTo(
+              target,
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOut,
+            )
+            .then<void>(
+              (_) {},
+              onError: (Object error, StackTrace stack) {
+                if (!_disposed &&
+                    mounted &&
+                    identical(scroll, _scrollController) &&
+                    scroll.positions.contains(position)) {
+                  widget.onNavigationError(chapter, error, stack);
+                }
+              },
+            ),
+      );
+    }
+    return true;
   }
 
   @override
@@ -1380,15 +1596,22 @@ class ContinuousModeState extends State<ReaderContinuousView>
 
   @override
   Future<Uint8List?> getImageByOffset(Offset offset) async {
+    return getImageReadByOffset(offset)?.read();
+  }
+
+  @override
+  ReaderImageRead? getImageReadByOffset(Offset offset) {
     final image = _imageAt(offset);
     if (image == null) return null;
-    return widget.readImage(
-      ReaderImageAddress(
+    return ReaderImageRead(
+      address: ReaderImageAddress(
         imageKey: image.imageKey,
         sourceKey: image.sourceKey,
         comicId: image.cid,
         chapterId: image.eid,
       ),
+      imageNumber: image.page,
+      readBytes: widget.readImage,
     );
   }
 
@@ -1408,15 +1631,29 @@ class ContinuousModeState extends State<ReaderContinuousView>
 
   ReaderImageProvider? _imageAt(Offset offset) {
     if (_disposed || !mounted) return null;
-    for (var imageState in imageStates) {
-      if ((imageState as ComicImageState).containsPoint(offset)) {
-        final image =
-            (imageState.widget.image as ReaderDisplayImageProvider).image;
-        if (image.cid == data.comicId && image.sourceKey == data.sourceKey) {
-          return image;
-        }
+    final viewport = context.findRenderObject();
+    if (viewport is! RenderBox || !viewport.attached || !viewport.hasSize) {
+      return null;
+    }
+    final point = viewport.globalToLocal(offset);
+    final viewportBounds = Offset.zero & viewport.size;
+    if (!viewportBounds.contains(point)) return null;
+
+    ReaderImageProvider? marginImage;
+    for (final candidate in _visibleImageBounds(viewport)) {
+      final bounds = candidate.bounds.intersect(viewportBounds);
+      if (!bounds.isFinite || bounds.isEmpty) continue;
+      if (bounds.contains(point)) return candidate.image;
+      // A narrowed flow still owns the blank sides of its visible image row.
+      // Do not select across chapter dividers or outside the active viewport.
+      final alongImage = data.vertical
+          ? point.dy >= bounds.top && point.dy < bounds.bottom
+          : point.dx >= bounds.left && point.dx < bounds.right;
+      if (alongImage) {
+        if (marginImage != null) return null;
+        marginImage = candidate.image;
       }
     }
-    return null;
+    return marginImage;
   }
 }

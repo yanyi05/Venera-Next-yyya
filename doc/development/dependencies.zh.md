@@ -4,7 +4,7 @@ English version: [dependencies.en.md](dependencies.en.md)
 
 本文记录 VeneraNext 的依赖治理规则，覆盖不来自 pub.dev 的 Git 依赖和仓库内本地源码包。`pubspec.lock` 是构建复现依据，但不能替代依赖来源和维护责任说明。
 
-全部直接依赖的迁移前核查见[2026-11-07 官方来源方案](official_dependency_plan_20261107.zh.md)；当前已实施来源、未采用候选和验证证据见[本轮实施记录](official_dependency_implementation_20261107.zh.md)。
+当前来源例外、未采用候选及验证要求见[依赖决策摘要](dependency_audit.zh.md)，准确内容由机器清单及包内来源／补丁记录维护。
 
 ## 基本规则
 
@@ -19,6 +19,8 @@ English version: [dependencies.en.md](dependencies.en.md)
 - 发布工作流中通过 `dart pub global activate` 使用的工具也必须固定到同一 commit。
 - 升级依赖时检查上游变更、安全公告、许可证、平台构建和相关测试。
 - 发布到 pub.dev 不能替代安全维护；发布前仍需完成差异审计和上游同步计划。
+
+独立 Android JVM 回归使用 [JetBrains 官方 Kotlin 编译器](https://github.com/JetBrains/kotlin/releases)，许可证为 Apache-2.0。应用 profile 固定为 2.1.0，归档 SHA-256 为 `b6698d5728ad8f9edcdd01617d638073191d8a03139cc538a391b4e3759ad297`；分享包 profile 固定为 2.2.0，SHA-256 为 `1adb6f1a5845ba0aa5a59e412e44c8e405236b957de1a9683619f1dca3b16932`。执行器同时核对生产 Gradle 声明、归档摘要、实际编译器版本和 Java 17；应用编译集合包含分享 primitive，分享 `main()` 再按包自身版本独立运行。工具保存在忽略的 `build/test-tools/`，没有新增应用或测试框架依赖；更新版本时必须同步生产声明、profile 和来源校验，宿主结果不作为设备验收。
 
 ## 当前 Git 依赖
 

@@ -543,7 +543,9 @@ class JsEngine with _JSEngineApi, Init {
     try {
       if (_computeClosures.isNotEmpty) await _drainComputePools();
       if (App.isInitialized) {
-        await SingleInstanceCookieJar.createInstance();
+        await SingleInstanceCookieJar.createInstance(
+          directory: App.isWindows ? App.dataPath : null,
+        );
       }
       _checkActive();
       _dio ??= _createHttpClient();
@@ -736,7 +738,7 @@ class JsEngine with _JSEngineApi, Init {
               engine: this,
             );
           case "getLocale":
-            return "${appLocale.languageCode}_${appLocale.countryCode}";
+            return appLanguage.translationKey;
           case "getPlatform":
             return Platform.operatingSystem;
           case "setClipboard":

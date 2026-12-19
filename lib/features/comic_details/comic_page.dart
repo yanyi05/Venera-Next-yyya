@@ -3,6 +3,7 @@ import 'package:venera_next/features/favorites/favorites_scope.dart';
 import 'package:venera_next/components/file_save_task.dart';
 import 'package:venera_next/network/request_scope.dart';
 import 'dart:async';
+import 'package:venera_next/foundation/app.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shimmer_animation/shimmer_animation.dart';
@@ -12,6 +13,7 @@ import 'package:venera_next/components/appbar.dart';
 import 'package:venera_next/components/gesture.dart';
 import 'package:venera_next/components/image_save_binding.dart';
 import 'package:venera_next/components/image.dart';
+import 'package:venera_next/components/comic_cover.dart';
 import 'package:venera_next/components/layout.dart';
 import 'package:venera_next/components/loading.dart';
 import 'package:venera_next/components/menu.dart';
@@ -25,9 +27,8 @@ import 'package:venera_next/features/comic_details/cover_viewer.dart';
 import 'package:venera_next/features/comic_details/thumbnails.dart';
 import 'package:venera_next/foundation/app_locale.dart';
 import 'package:venera_next/features/comic_source/comic_source.dart';
-import 'package:venera_next/features/comic_source/comic_source_page.dart'
-    show SourceVerificationButton;
 import 'package:venera_next/foundation/comic_type.dart';
+import 'package:venera_next/foundation/comic_cover.dart';
 import 'package:venera_next/foundation/consts.dart';
 import 'package:venera_next/foundation/context.dart';
 import 'package:venera_next/features/history/history.dart';
@@ -70,6 +71,7 @@ class ComicPage extends StatefulWidget {
     required this.id,
     required this.sourceKey,
     this.cover,
+    this.useListCover = false,
     this.title,
     this.heroID,
   });
@@ -79,6 +81,8 @@ class ComicPage extends StatefulWidget {
   final String sourceKey;
 
   final String? cover;
+
+  final bool useListCover;
 
   final String? title;
 
@@ -119,10 +123,47 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   var scrollController = ScrollController();
 
   bool showFAB = false;
+  RequestScope? _coverRefreshScope;
+
+  Future<void> _refreshCover() async {
+    final manager = ComicCoverManager.instance;
+    final actionContext = context;
+    if (manager == null ||
+        _coverRefreshScope != null ||
+        !isComicActive(comic)) {
+      return;
+    }
+    final target = comic;
+    final identity = _coverIdentity;
+    final scope = _coverRefreshScope = RequestScope();
+    setState(() {});
+    try {
+      await manager.refresh(
+        identity,
+        identity.listUrl ?? target.cover,
+        parent: scope,
+      );
+      if (actionContext.mounted && isComicActive(target)) {
+        actionContext.showMessage(message: 'Refresh Success'.tl);
+      }
+    } catch (error, stack) {
+      if (error is! RequestCancelled && !scope.isCancelled) {
+        Log.error('Cover refresh', error, stack);
+        if (actionContext.mounted && isComicActive(target)) {
+          actionContext.showMessage(message: 'Refresh Failed'.tl);
+        }
+      }
+    } finally {
+      scope.dispose();
+      if (identical(_coverRefreshScope, scope)) _coverRefreshScope = null;
+      if (mounted) setState(() {});
+    }
+  }
 
   @override
   void onReadEnd() {
-    history ??= HistoryScope.read(
+    if (!mounted) return;
+    history = HistoryScope.read(
       context,
     ).find(widget.id, ComicType(widget.sourceKey.hashCode));
     update();
@@ -197,6 +238,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
 
   @override
   void dispose() {
+    _coverRefreshScope?.cancel();
     scrollController.removeListener(onScroll);
     scrollController.dispose();
     super.dispose();
@@ -353,8 +395,22 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       ),
       actions: [
         IconButton(
-          onPressed: showMoreActions,
-          icon: const Icon(Icons.more_horiz),
+          onPressed: _coverRefreshScope != null
+              ? null
+              : () => showMoreActions(
+                  refreshCover:
+                      widget.sourceKey == 'local' ||
+                          ComicCoverManager.instance == null
+                      ? null
+                      : _refreshCover,
+                ),
+          icon: _coverRefreshScope == null
+              ? const Icon(Icons.more_horiz)
+              : const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
         ),
       ],
     );
@@ -388,14 +444,18 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                 clipBehavior: Clip.antiAlias,
                 child: _cover == null
                     ? const SizedBox()
-                    : AnimatedImage(
-                        image: CachedImageProvider(
-                          _cover!,
-                          sourceKey: comic.sourceKey,
-                          cid: comic.id,
+                    : ComicCoverImage(
+                        sourceKey: widget.sourceKey,
+                        id: widget.id,
+                        url: _cover!,
+                        image: _coverProvider!,
+                        useListCover: _coverIdentity.listUrl != null,
+                        builder: (image) => AnimatedImage(
+                          image: image,
+                          width: double.infinity,
+                          height: double.infinity,
+                          gaplessPlayback: true,
                         ),
-                        width: double.infinity,
-                        height: double.infinity,
                       ),
               ),
             ),
@@ -482,8 +542,8 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                   iconColor: context.useTextColor(Colors.green),
                 ),
               ComicDetailActionButton(
-                icon: const Icon(Icons.share),
-                text: 'Share'.tl,
+                icon: Icon(App.isHarmonyOS ? Icons.copy : Icons.share),
+                text: App.isHarmonyOS ? 'Copy'.tl : 'Share'.tl,
                 onPressed: share,
                 iconColor: context.useTextColor(Colors.blue),
               ),
@@ -842,6 +902,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     return ComicCommentsPreview(
       comments: comic.comments!,
       showMore: showComments,
+      spoiler: ComicSource.find(widget.sourceKey)?.commentCapabilities?.spoiler,
     );
   }
 
@@ -850,17 +911,17 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     if (cover == null) {
       return;
     }
-    final imageProvider = CachedImageProvider(
-      cover,
-      sourceKey: comic.sourceKey,
-      cid: comic.id,
-    );
+    final imageProvider = _coverProvider!;
 
     context.to(
       () => ComicCoverViewer(
         imageProvider: imageProvider,
         title: comic.title,
         heroTag: "cover${widget.heroID}",
+        sourceKey: widget.sourceKey,
+        id: widget.id,
+        cover: cover,
+        useListCover: _coverIdentity.listUrl != null,
       ),
     );
   }
@@ -868,11 +929,15 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   void _saveCover(BuildContext context) {
     final cover = _cover;
     if (cover == null) return;
-    final provider = CachedImageProvider(
-      cover,
-      sourceKey: comic.sourceKey,
-      cid: comic.id,
-    );
+    final manager = ComicCoverManager.instance;
+    final identity = _coverIdentity;
+    final provider =
+        validatedComicCoverProvider(
+          manager,
+          identity,
+          manager?.snapshotFor(identity),
+        ) ??
+        _coverProvider!;
     unawaited(
       _saves.save(
         read: (scope) => readImageProvider(provider, scope: scope),
@@ -881,14 +946,37 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     );
   }
 
+  ComicCoverIdentity get _coverIdentity {
+    final url = widget.cover;
+    final useListCover =
+        widget.useListCover &&
+        url != null &&
+        url.trim().isNotEmpty &&
+        !url.startsWith('file://');
+    return ComicCoverIdentity(
+      widget.sourceKey,
+      widget.id,
+      listUrl: useListCover ? url : null,
+    );
+  }
+
   String? get _cover {
-    final cover = widget.cover?.trim().isNotEmpty == true
-        ? widget.cover
-        : comic.cover;
-    if (cover == null || cover.trim().isEmpty) {
-      return null;
-    }
-    return cover;
+    // Keep a supplied cover while its image is being validated.
+    final previous = widget.cover;
+    if (previous != null && previous.trim().isNotEmpty) return previous;
+    final historyCover = history?.cover;
+    if (historyCover != null && historyCover.contains('/')) return historyCover;
+    return comic.cover.trim().isEmpty ? null : comic.cover;
+  }
+
+  CachedImageProvider? get _coverProvider {
+    final cover = _cover;
+    if (cover == null) return null;
+    return CachedImageProvider(
+      cover,
+      sourceKey: widget.sourceKey,
+      cid: widget.id,
+    );
   }
 }
 

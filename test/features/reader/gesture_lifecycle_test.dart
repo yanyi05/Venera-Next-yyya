@@ -9,6 +9,9 @@ import 'package:venera_next/features/reader/gesture_request.dart';
 import 'package:venera_next/features/reader/image_favorite_swipe.dart';
 import 'package:venera_next/features/reader/reader_tap_scope.dart';
 import 'package:venera_next/features/reader/reader_viewport.dart';
+import 'package:venera_next/features/reader/image_read.dart';
+import 'package:venera_next/features/reader/image_position.dart';
+import 'package:venera_next/features/reader/image_export.dart';
 import 'package:venera_next/foundation/image_work.dart';
 import 'package:venera_next/foundation/reader_settings.dart';
 
@@ -43,6 +46,18 @@ class _Viewport implements ReaderImageViewController {
   }
 
   @override
+  ReaderImageRead getImageReadByOffset(Offset point) => ReaderImageRead(
+    address: const ReaderImageAddress(
+      imageKey: 'image',
+      sourceKey: 'source',
+      comicId: 'book',
+      chapterId: 'chapter',
+    ),
+    imageNumber: 2,
+    readBytes: (_) => getImageByOffset(point),
+  );
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -55,6 +70,8 @@ class _Fixture {
   var identity = Object();
   var viewport = _Viewport();
   var menu = false,
+      hasViewport = true,
+      locked = false,
       doubleTap = true,
       vertical = false,
       reverse = false,
@@ -66,7 +83,16 @@ class _Fixture {
     return ReaderGestureRequest(
       identity: original,
       isCurrent: () => identical(identity, original),
-      viewport: viewport,
+      viewport: hasViewport ? viewport : null,
+      imageSelection: (image) => ReaderImageSelection(
+        imageKey: image.address.imageKey,
+        sourceKey: 'source',
+        comicId: image.address.comicId,
+        chapterId: image.address.chapterId,
+        title: 'Book',
+        chapter: 3,
+        imageNumber: image.imageNumber,
+      ),
       preferences: ReaderSettings.resolve(
         global: {
           'enableDoubleTapToZoom': doubleTap,
@@ -78,7 +104,7 @@ class _Fixture {
       vertical: vertical,
       reversed: reverse,
       onCommentsPage: false,
-      canUseImage: true,
+      canUseImage: hasViewport,
       turnPage: (forward) => calls.add(forward ? 'next' : 'previous'),
       turnWheel: (forward) =>
           calls.add(forward ? 'wheel next' : 'wheel previous'),
@@ -125,6 +151,7 @@ class _Fixture {
               createRequest: request,
               onPortChanged: attach,
               isMenuOpen: () => menu,
+              isMenuLocked: () => locked,
               toggleMenu: () {
                 menu = !menu;
                 calls.add('menu');
@@ -173,6 +200,40 @@ void main() {
         },
       );
     }
+
+    testWidgets('menu remains available before a viewport; double=$doubleTap', (
+      tester,
+    ) async {
+      final f = _Fixture()
+        ..hasViewport = false
+        ..doubleTap = doubleTap;
+      try {
+        await f.mount(tester);
+        await tester.tapAt(f.center(tester));
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(f.menu, isTrue);
+        expect(f.calls, ['menu']);
+        expect(f.viewport.calls, isEmpty);
+
+        f.menu = false;
+        f.calls.clear();
+        await tester.tapAt(f.center(tester) + const Offset(170, 0));
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(f.calls, ['menu']);
+        expect(f.viewport.calls, isEmpty);
+
+        f.menu = false;
+        f.calls.clear();
+        f.locked = true;
+        await tester.tapAt(f.center(tester));
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(f.calls, isEmpty);
+        expect(f.menu, isFalse);
+        expect(f.pauses, isEmpty);
+      } finally {
+        await f.dispose(tester);
+      }
+    });
   }
 
   testWidgets('a swipe cancels the single tap waiting before it', (
@@ -249,7 +310,6 @@ void main() {
     expect(f.viewport.calls, isEmpty);
     await f.dispose(tester);
   });
-
   testWidgets('accepted menu image read drains after its owner is removed', (
     tester,
   ) async {

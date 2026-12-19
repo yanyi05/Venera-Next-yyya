@@ -26,6 +26,7 @@ import 'package:venera_next/features/reader/reader_mode_labels.dart';
 import 'package:venera_next/features/reader/reading_session.dart';
 import 'package:venera_next/features/reader/reader_session.dart';
 import 'package:venera_next/foundation/image_work.dart';
+import 'package:venera_next/foundation/image_provider/reader_image.dart';
 import 'package:venera_next/foundation/reader_diagnostics.dart';
 import 'package:venera_next/foundation/global_preference_store.dart';
 import 'package:venera_next/foundation/application_preferences.dart';
@@ -33,6 +34,7 @@ import 'diagnostics_dialog.dart';
 import 'package:venera_next/foundation/selection_operation.dart';
 import 'package:venera_next/features/reader/history_writer.dart';
 import 'package:venera_next/features/reader/exit_guard.dart';
+import 'package:venera_next/features/reader/reader_exit_save.dart';
 import 'package:venera_next/features/reader/reader_controller.dart';
 import 'package:venera_next/features/reader/reader_viewport.dart';
 import 'package:venera_next/features/reader/page_order_migration.dart';
@@ -42,6 +44,7 @@ import 'chapter_request.dart';
 import 'package:venera_next/features/reader/image_favorite_controller.dart';
 import 'package:venera_next/features/reader/image_export.dart';
 import 'package:venera_next/features/reader/settings_effects.dart';
+import 'display_image_provider.dart';
 import 'package:venera_next/features/reader/comments_controller.dart';
 import 'package:venera_next/features/reader/chapter_navigation.dart';
 
@@ -62,10 +65,10 @@ import 'package:venera_next/foundation/tv_reader_policy.dart';
 import 'package:venera_next/foundation/appdata.dart';
 import 'package:venera_next/foundation/reader_settings.dart';
 import 'package:venera_next/foundation/reader_preferences.dart';
+import 'package:venera_next/foundation/reader_preference_store.dart';
 import 'package:venera_next/foundation/comic_type.dart';
 import 'package:venera_next/foundation/comic_layout.dart';
 import 'package:venera_next/foundation/cache_manager.dart';
-import 'package:venera_next/foundation/image_provider/reader_image.dart';
 import 'package:venera_next/foundation/log.dart';
 import 'package:venera_next/foundation/translations.dart';
 import 'package:window_manager/window_manager.dart';
@@ -153,6 +156,8 @@ class ReaderState extends State<Reader>
   final _targetValidity = ValueNotifier(0);
   final _shellChanges = ValueNotifier(0);
   final _imageRefreshChanges = ValueNotifier(0);
+  ReaderImageViewController? _publishedViewport;
+  bool _viewportPublicationPending = false;
   int _diagnosticsRequest = 0;
   Listenable get shellChanges => _shellChanges;
   Listenable get imageRefreshChanges => _imageRefreshChanges;
@@ -192,9 +197,10 @@ class ReaderState extends State<Reader>
             : 1,
         enableResize: !mode.isGallery,
         reloadRevision: revision,
-        crop: ReaderImageTools.cropForImage(
+        crop: ReaderImageTools.pixelCropForImage(
           address,
           ReaderImageTools.crop(cid, address.sourceKey),
+          imageNumber: page > 0 ? page : 1,
         ),
         diagnostics: imageWork.diagnostics,
         decodePixelBudget: appdata.settings.tvLowMemoryEnabled
@@ -265,9 +271,19 @@ class ReaderState extends State<Reader>
 
   void onViewportChanged(ReaderImageViewController viewport, bool attached) {
     viewportBinding.update(viewport, attached);
+    if (_viewportPublicationPending || _stateDisposed) return;
+    _viewportPublicationPending = true;
     // Attachment happens while building content. Refresh input after the tree
-    // has installed the viewport, without rebuilding that content subtree.
-    WidgetsBinding.instance.addPostFrameCallback((_) => updateShell());
+    // has installed the final owner. Replacing callbacks may detach and attach
+    // the same viewport in one frame without changing the shell's input.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _viewportPublicationPending = false;
+      if (_stateDisposed || !mounted) return;
+      final current = imageViewController;
+      if (identical(_publishedViewport, current)) return;
+      _publishedViewport = current;
+      updateShell();
+    });
   }
 
   ReaderImagePickContext? readImagePickContext() {
@@ -315,7 +331,12 @@ class ReaderState extends State<Reader>
     final titles = chapters?.titles.toList(growable: false);
     final source = ComicSource.find(comicType.sourceKey);
     final layout = pageLayout;
-    final count = maxPage;
+    final count =
+        !content.isLoading &&
+            content.error == null &&
+            content.images?.isNotEmpty == true
+        ? layout.pageCount(content.images!.length)
+        : 0;
     return ReaderProgressRequest(
       identity: _ReaderInputTarget(
         (
@@ -341,28 +362,33 @@ class ReaderState extends State<Reader>
       reversed:
           currentMode == ReaderMode.galleryRightToLeft ||
           currentMode == ReaderMode.continuousRightToLeft,
-      isCurrent: () =>
-          mounted &&
-          !_stateDisposed &&
-          !_sessionFrozen &&
-          !_session.isHeld &&
-          (route?.isCurrent ?? true) &&
-          !controller.isDisposed &&
-          identical(controller.content, content) &&
-          !content.isLoading &&
-          viewport != null &&
-          identical(imageViewController, viewport) &&
-          cid == comic &&
-          type == comicType &&
-          chapter == ep &&
-          mode == currentMode &&
-          maxPage == count &&
-          pageLayout.imagesPerPage == layout.imagesPerPage &&
-          pageLayout.singleImageOnFirstPage == layout.singleImageOnFirstPage &&
-          identical(widget.chapters, chapters) &&
-          identical(ComicSource.find(comicType.sourceKey), source) &&
-          listEquals(chapters?.ids.toList(growable: false), ids) &&
-          listEquals(chapters?.titles.toList(growable: false), titles),
+      isCurrent: () {
+        if (!mounted ||
+            _stateDisposed ||
+            _sessionFrozen ||
+            _session.isHeld ||
+            !(route?.isCurrent ?? true) ||
+            controller.isDisposed ||
+            !identical(controller.content, content) ||
+            content.isLoading ||
+            viewport == null ||
+            !identical(imageViewController, viewport) ||
+            cid != comic ||
+            type != comicType ||
+            chapter != ep ||
+            mode != currentMode) {
+          return false;
+        }
+        final currentLayout = pageLayout;
+        return currentLayout.pageCount(images?.length) == count &&
+            currentLayout.imagesPerPage == layout.imagesPerPage &&
+            currentLayout.singleImageOnFirstPage ==
+                layout.singleImageOnFirstPage &&
+            identical(widget.chapters, chapters) &&
+            identical(ComicSource.find(comicType.sourceKey), source) &&
+            listEquals(chapters?.ids.toList(growable: false), ids) &&
+            listEquals(chapters?.titles.toList(growable: false), titles);
+      },
       toPage: toPage,
       toChapter: toChapter,
     );
@@ -387,6 +413,7 @@ class ReaderState extends State<Reader>
     final titles = chapters?.titles.toList(growable: false);
     final settings = preferences;
     final layout = pageLayout;
+    final bookTitle = widget.name;
     bool targetCurrent() =>
         mounted &&
         !_stateDisposed &&
@@ -415,7 +442,7 @@ class ReaderState extends State<Reader>
     bool current() => targetCurrent() && (route?.isCurrent ?? true);
     void turn(bool forward) {
       if (current() && viewport != null && !content.isLoading) {
-        toPage(imagePage + (forward ? 1 : -1));
+        controller.turnPage(forward);
       }
     }
 
@@ -445,6 +472,28 @@ class ReaderState extends State<Reader>
       isTargetCurrent: targetCurrent,
       targetChanges: Listenable.merge([sources, _targetValidity]),
       viewport: viewport,
+      imageSelection: (image) {
+        final address = image.address;
+        final imageChapter = ids == null
+            ? (address.chapterId == '0' ? 1 : 0)
+            : ids.indexOf(address.chapterId) + 1;
+        if (!targetCurrent() ||
+            imageChapter < 1 ||
+            image.imageNumber < 1 ||
+            address.comicId != comic ||
+            address.sourceKey != source?.key) {
+          return null;
+        }
+        return ReaderImageSelection(
+          imageKey: address.imageKey,
+          sourceKey: address.sourceKey,
+          comicId: comic,
+          chapterId: address.chapterId,
+          title: bookTitle,
+          chapter: imageChapter,
+          imageNumber: image.imageNumber,
+        );
+      },
       preferences: settings,
       vertical: currentMode.isTopToBottom,
       reversed:
@@ -512,7 +561,7 @@ class ReaderState extends State<Reader>
   ReaderChapterCommentsRequest? createChapterCommentsRequest() {
     if (_sessionFrozen ||
         controller.isDisposed ||
-        !preferences.showChapterComments) {
+        !_activePreferences.read(ReaderPreferences.showChapterComments)) {
       return null;
     }
     final chapters = widget.chapters;
@@ -529,6 +578,8 @@ class ReaderState extends State<Reader>
     final send = source.sendChapterCommentFunc,
         like = source.likeCommentFunc,
         vote = source.voteCommentFunc;
+    final capabilities = source.commentCapabilities;
+    final accountRevision = source.accountRevision;
     final sources = ComicSourceManager.current;
     final comicTitle = widget.name;
     bool current() =>
@@ -544,6 +595,7 @@ class ReaderState extends State<Reader>
         widget.name == comicTitle &&
         identical(widget.chapters, chapters) &&
         identical(ComicSource.find(sourceKey), source) &&
+        source.accountRevision == accountRevision &&
         (sources == null || identical(ComicSourceManager.current, sources)) &&
         listEquals(chapters.ids.toList(growable: false), ids) &&
         listEquals(chapters.titles.toList(growable: false), titles);
@@ -556,6 +608,7 @@ class ReaderState extends State<Reader>
         ep,
         widget.name,
         titles[ep - 1],
+        accountRevision,
       ),
       sourceKey: sourceKey,
       comicTitle: widget.name,
@@ -568,6 +621,20 @@ class ReaderState extends State<Reader>
       send: send == null
           ? null
           : (text, reply) => send(comic, chapterId, text, reply),
+      spoiler: capabilities?.spoiler,
+      sendWithOptions: capabilities?.sendChapter == null
+          ? null
+          : (text, reply, options) => capabilities!.sendChapter!(
+              comic,
+              chapterId,
+              text,
+              reply,
+              options,
+            ),
+      act: capabilities?.actChapter == null
+          ? null
+          : (id, action) =>
+                capabilities!.actChapter!(comic, chapterId, id, action),
       like: like == null
           ? null
           : (id, liked) => like(comic, chapterId, id, liked),
@@ -595,6 +662,30 @@ class ReaderState extends State<Reader>
       currentMode: () => mode.key,
       isDetectingLayout: () => isDetectingLayout,
       detectLayout: () => detectLayout(force: true),
+      cropPreview: () {
+        final content = controller.content;
+        final images = content.images;
+        if (content.isLoading || images == null || images.isEmpty) return null;
+        final keys = List<String>.unmodifiable(images);
+        final chapterId = eid;
+        final work = imageWork;
+        return (
+          page: page.clamp(1, keys.length),
+          pageCount: keys.length,
+          image: (number) => ReaderDisplayImageProvider(
+            ReaderImageProvider(
+              keys[number - 1],
+              source?.key,
+              comic,
+              chapterId,
+              number,
+              enableResize: true,
+              diagnostics: work.diagnostics,
+            ),
+            work,
+          ),
+        );
+      },
       applyReaderEffect: (effect) {
         switch (effect) {
           case ReaderSettingEffect.applyMode:
@@ -685,20 +776,25 @@ class ReaderState extends State<Reader>
         currentMode,
         range,
       ),
-      isCurrent: () =>
-          mounted &&
-          !_sessionFrozen &&
-          access.isCurrent &&
-          identical(HistoryScope.readImages(context), imageFavorites) &&
-          cid == comic &&
-          type == comicType &&
-          eid == chapterId &&
-          page == imagePage &&
-          mode == currentMode &&
-          pageLayout.imagesPerPage == layout.imagesPerPage &&
-          pageLayout.singleImageOnFirstPage == layout.singleImageOnFirstPage &&
-          identical(images, currentImages) &&
-          identical(ComicSource.find(comicType.sourceKey), source),
+      isCurrent: () {
+        if (!mounted ||
+            _sessionFrozen ||
+            !access.isCurrent ||
+            !identical(HistoryScope.readImages(context), imageFavorites) ||
+            cid != comic ||
+            type != comicType ||
+            eid != chapterId ||
+            page != imagePage ||
+            mode != currentMode) {
+          return false;
+        }
+        final currentLayout = pageLayout;
+        return currentLayout.imagesPerPage == layout.imagesPerPage &&
+            currentLayout.singleImageOnFirstPage ==
+                layout.singleImageOnFirstPage &&
+            identical(images, currentImages) &&
+            identical(ComicSource.find(comicType.sourceKey), source);
+      },
       read: () => sourcePage == null
           ? Future.value()
           : access.isCollected(
@@ -876,9 +972,11 @@ class ReaderState extends State<Reader>
   late final controller = ReaderController(
     pageCount: () => totalPages,
     chapterCount: () => maxChapter,
-    animationEnabled: () => preferences.enablePageAnimation,
+    animationEnabled: () =>
+        _activePreferences.read(ReaderPreferences.enablePageAnimation),
     viewport: () => imageViewController,
     onChanged: update,
+    onPageNavigationChanged: _onPageNavigationChanged,
     onPageChanged: onPageChanged,
     onError: (error, stack) =>
         Log.error('Reader', 'Page navigation failed: $error', stack),
@@ -900,8 +998,8 @@ class ReaderState extends State<Reader>
   bool get isPageAnimating => controller.state.isAnimating;
   bool toPage(int page, {bool animated = true}) =>
       controller.toPage(page, animated: animated);
-  bool toNextPage() => toPage(page + 1);
-  bool toPrevPage() => toPage(page - 1);
+  bool toNextPage() => controller.turnPage(true);
+  bool toPrevPage() => controller.turnPage(false);
   bool toChapter(int chapter, {bool toLastPage = false}) =>
       controller.toChapter(chapter, toLastPage: toLastPage);
   bool toNextChapter() => toChapter(chapter + 1);
@@ -936,6 +1034,18 @@ class ReaderState extends State<Reader>
     );
   }
 
+  void _onPageNavigationChanged() {
+    if (!mode.isGallery) {
+      update();
+      return;
+    }
+    if (!_stateDisposed) _targetValidity.value++;
+    if (_sessionClosing != null || _sessionFrozen) return;
+    _updateScreenAwake();
+    _cancelOutdatedLayout();
+    updateShell();
+  }
+
   void update() {
     if (!_stateDisposed) _targetValidity.value++;
     if (_sessionClosing != null || _sessionFrozen) return;
@@ -968,14 +1078,9 @@ class ReaderState extends State<Reader>
     if (widget.chapters == null) return false;
     var source = ComicSource.find(type.sourceKey);
     if (source?.chapterCommentsLoader == null) return false;
-    return appdata.settings
-                .readerSettings(cid, type.sourceKey)
-                .showChapterComments ==
-            true &&
-        appdata.settings
-                .readerSettings(cid, type.sourceKey)
-                .showChapterCommentsAtEnd ==
-            true;
+    final settings = _activePreferences;
+    return settings.read(ReaderPreferences.showChapterComments) &&
+        settings.read(ReaderPreferences.showChapterCommentsAtEnd);
   }
 
   @override
@@ -1038,6 +1143,7 @@ class ReaderState extends State<Reader>
   }
 
   late final ReaderSession _session;
+  late final ReaderHistory _readerHistory;
   SelectionTaskRegistry? _sessionRegistry;
   void Function()? _releaseSessionHost;
   Future<void>? _sessionClosing;
@@ -1063,14 +1169,19 @@ class ReaderState extends State<Reader>
     });
   }
 
-  Future<void> _closeSession() {
+  Future<void> _closeSession({bool background = false}) {
     if (_sessionClosing case final closing?) return closing;
-    _freezeSession();
+    if (!background) _freezeSession();
     final closing = _sessionClosing = _session.dispose();
     _exitFrame?.removeCloseStartListener(_holdWindowSession);
     _exitFrame?.removeCloseFailureListener(_resumeWindowSession);
     _exitFrame?.removeExitTask(_prepareWindowSession);
-    _exitFrame?.trackExitTask(closing);
+    if (background) {
+      _releaseSessionHost?.call();
+      _releaseSessionHost = null;
+    } else {
+      _exitFrame?.trackExitTask(closing);
+    }
     _resumeWindowSession();
     unawaited(
       closing.then<void>(
@@ -1126,6 +1237,8 @@ class ReaderState extends State<Reader>
 
   ReaderSettings get preferences =>
       appdata.settings.readerSettings(cid, type.sourceKey);
+
+  ReaderSettings readBrightnessSettings() => preferences;
 
   bool _automaticReadingRefreshQueued = false;
   bool _screenAwakePaused = false;
@@ -1457,9 +1570,10 @@ class ReaderState extends State<Reader>
     mode = ReaderMode.fromKey(
       appdata.settings.readerSettings(cid, type.sourceKey).readerMode,
     );
-    history = widget.history;
-    final historyManager = HistoryScope.read(context);
-    final durationHistory = widget.history;
+    final readerHistory = _readerHistory = HistoryScope.read(
+      context,
+    ).openReaderHistory(widget.history);
+    history = readerHistory.item;
     _sessionRegistry = context
         .getInheritedWidgetOfExactType<SelectionTasksScope>()
         ?.registry;
@@ -1473,8 +1587,7 @@ class ReaderState extends State<Reader>
     _session = ReaderSession(
       imageWork: imageWork,
       durations: ReadingSessionTracker(
-        onDuration: (duration) =>
-            historyManager.addReadDuration(durationHistory, duration),
+        onDuration: readerHistory.addDuration,
         onError: (error, stack) => Log.error(
           'Reader',
           'Failed to save reading duration: $error',
@@ -1482,10 +1595,6 @@ class ReaderState extends State<Reader>
         ),
       ),
       progress: ReaderHistoryWriter(
-        write: () async {
-          final item = history;
-          if (item != null) await historyManager.addHistory(item);
-        },
         onError: (error, stack) => Log.error(
           'Reader',
           'Failed to save reading progress: $error',
@@ -1493,6 +1602,7 @@ class ReaderState extends State<Reader>
         ),
       ),
       pauseAutoReading: (paused) {
+        if (paused) imageViewController?.cancelKeyboardInput();
         _screenAwakePaused = paused;
         autoReading.pause('lifecycle', paused);
         _updateScreenAwake();
@@ -1501,6 +1611,7 @@ class ReaderState extends State<Reader>
       onClosed: () {
         if (admitted) onClosed();
       },
+      releaseStorage: readerHistory.release,
       foreground: lifecycle == null || lifecycle == AppLifecycleState.resumed,
     );
     _bindSessionOwner();
@@ -1611,6 +1722,17 @@ class ReaderState extends State<Reader>
 
   late final _volumeController = ReaderVolumeController(
     connect: createVolumeConnection,
+    onInput: (forward) {
+      if (!readerDiagnostics.isRecording || !_canReceiveVolume) return;
+      readerDiagnostics.recordNavigation(
+        forward
+            ? ReaderDiagnosticNavigation.volumeNext
+            : ReaderDiagnosticNavigation.volumePrevious,
+        page: page,
+        targetPage: page + (forward ? 1 : -1),
+        chapter: chapter,
+      );
+    },
     nextPage: () {
       return _canReceiveVolume && toNextPage();
     },
@@ -1745,7 +1867,7 @@ class ReaderState extends State<Reader>
 
     await Future.wait([
       attempt('reading preparation', () async {
-        release = await _session.prepareForExit();
+        release = await _session.prepareRouteExit();
         await _updateVolume();
       }),
       if (effects != null) attempt('platform restoration', () => effects.ready),
@@ -1765,6 +1887,26 @@ class ReaderState extends State<Reader>
       effects?.release();
       release?.call();
     };
+  }
+
+  void _saveAfterPop() {
+    if (_sessionClosing != null) return;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final overlay =
+        context
+            .findAncestorStateOfType<OverlayWidgetState>()
+            ?.overlayKey
+            .currentState ??
+        navigator.overlay;
+    if (overlay == null) return;
+    ReaderExitSave(
+      title: widget.name,
+      overlay: overlay,
+      navigator: navigator,
+      window: _exitFrame,
+      registry: _sessionRegistry,
+      session: _session,
+    ).start(() => _closeSession(background: true));
   }
 
   ReaderPlatformEffectsBinding? _platformEffects;
@@ -1934,6 +2076,7 @@ class ReaderState extends State<Reader>
   @override
   void dispose() {
     _stateDisposed = true;
+    _publishedViewport = null;
     readerDiagnostics.dispose();
     _targetValidity.value++;
     viewportBinding.dispose();
@@ -1941,6 +2084,7 @@ class ReaderState extends State<Reader>
     _layoutAttempt?.task.cancel();
     _layoutAttempt = null;
     WidgetsBinding.instance.removeObserver(this);
+    if (_sessionClosing != null) _freezeSession();
     unawaited(_closeSession());
     autoReading.dispose();
     focusNode.dispose();
@@ -1993,6 +2137,8 @@ class ReaderState extends State<Reader>
         return true;
       },
       prepare: _prepareReaderExit,
+      onPopped: _saveAfterPop,
+      waitingDelay: const Duration(milliseconds: 200),
       holdForLeave: _session.holdForExit,
       onError: (error, stack) {
         Log.error('Reader', 'Failed to save before leaving: $error', stack);
@@ -2012,18 +2158,23 @@ class ReaderState extends State<Reader>
         excluding: _sessionFrozen,
         child: AbsorbPointer(
           absorbing: _sessionFrozen,
-          child: KeyboardListener(
+          child: Focus(
             focusNode: focusNode,
             autofocus: true,
-            onKeyEvent: onKeyEvent,
+            onKeyEvent: _onKeyEvent,
             child: Overlay.wrap(
-              child: ReaderShellHost(
-                reader: this,
-                child: ReaderGestureHost(
+              child: Material(
+                color: Theme.of(context).colorScheme.surface,
+                child: ReaderShellHost(
                   reader: this,
-                  child: ReaderImagesHost(
+                  child: ReaderGestureHost(
                     reader: this,
-                    key: Key(mode.isWaterfall ? mode.key : chapter.toString()),
+                    child: ReaderImagesHost(
+                      reader: this,
+                      key: Key(
+                        mode.isWaterfall ? mode.key : chapter.toString(),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -2034,14 +2185,65 @@ class ReaderState extends State<Reader>
     );
   }
 
-  void onKeyEvent(KeyEvent event) {
-    if (AppProfile.current.isTv) return;
-    if (_sessionFrozen) return;
+  KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
+    if (AppProfile.current.isTv ||
+        !_volumeForeground ||
+        _sessionFrozen ||
+        _session.isHeld ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return KeyEventResult.ignored;
+    }
     if (event.logicalKey == LogicalKeyboardKey.f12 && event is KeyUpEvent) {
       fullscreen();
     }
-    if (!focusNode.hasPrimaryFocus) return;
-    imageViewController?.handleKeyEvent(event);
+    if (App.isDesktop && !isOnChapterCommentsPage && _desktopShortcut(event)) {
+      return KeyEventResult.handled;
+    }
+    if (node.hasPrimaryFocus) imageViewController?.handleKeyEvent(event);
+    return KeyEventResult.ignored;
+  }
+
+  bool _desktopShortcut(KeyEvent event) {
+    final keyboard = HardwareKeyboard.instance;
+    final shell = scaffoldKey.currentState;
+    if (shell == null ||
+        keyboard.isAltPressed ||
+        keyboard.isControlPressed ||
+        keyboard.isMetaPressed) {
+      return false;
+    }
+    final key = event.logicalKey;
+    final shift = keyboard.isShiftPressed;
+    if (shift && key != LogicalKeyboardKey.space) return false;
+    if (key == LogicalKeyboardKey.keyM) {
+      // A menu button may still have focus after returning from a dialog.
+      if (!focusNode.hasPrimaryFocus &&
+          (!shell.isOpen ||
+              primaryFocus?.context
+                      ?.findAncestorWidgetOfExactType<EditableText>() !=
+                  null)) {
+        return false;
+      }
+      if (event is KeyDownEvent) {
+        imageViewController?.cancelKeyboardInput();
+        shell.openOrClose();
+      }
+      return true;
+    }
+    if (!focusNode.hasPrimaryFocus) return false;
+    final forward = switch (key) {
+      LogicalKeyboardKey.space => !shift,
+      LogicalKeyboardKey.pageDown => true,
+      LogicalKeyboardKey.pageUp => false,
+      _ => null,
+    };
+    if (forward == null) return false;
+    // Consume repeats too, so Flutter's default scroll actions cannot double-turn.
+    if (event is KeyDownEvent && !shell.isOpen) {
+      imageViewController?.cancelKeyboardInput();
+      controller.turnPage(forward);
+    }
+    return true;
   }
 
   void onTvKeyEvent(KeyEvent event) {
@@ -2065,7 +2267,12 @@ class ReaderState extends State<Reader>
   void updateHistory() {
     // Initial layout and orientation can update the viewport before images
     // arrive. Keep the saved image index intact until loading/migration ends.
-    if (_sessionFrozen || isLoading || images == null) return;
+    if (_sessionFrozen ||
+        _sessionClosing != null ||
+        isLoading ||
+        images == null) {
+      return;
+    }
     if (history != null) {
       applyReaderHistoryProgress(
         history: history!,
@@ -2076,7 +2283,7 @@ class ReaderState extends State<Reader>
         layout: pageLayout,
         time: DateTime.now(),
       );
-      _session.scheduleProgress();
+      _session.scheduleProgress(write: _readerHistory.stageProgress());
       // A content/animation completion can arrive after the reader's own exit
       // task returned while another owner is still preparing. Register the
       // fresh drain so the window joins it before proceeding or restoring UI.
@@ -2128,27 +2335,37 @@ abstract mixin class ReaderImagePerPageHandler {
     if (imagesPerPage != 1) page = pageLayout.pageForImage(initialPage);
   }
 
-  ReaderPageLayout get pageLayout => ReaderPageLayout(
-    imagesPerPage: imagesPerPage,
-    singleImageOnFirstPage: showSingleImageOnFirstPage(),
+  ReaderPreferenceStore get _activePreferences => ReaderPreferenceStore(
+    settings: appdata.settings,
+    comicId: cid,
+    sourceKey: type.sourceKey,
   );
 
-  bool showSingleImageOnFirstPage() => appdata.settings
-      .readerSettings(cid, type.sourceKey)
-      .showSingleImageOnFirstPage;
+  ReaderPageLayout get pageLayout {
+    final preferences = _activePreferences;
+    return ReaderPageLayout(
+      imagesPerPage: _readImagesPerPage(preferences),
+      singleImageOnFirstPage: preferences.read(
+        ReaderPreferences.showSingleImageOnFirstPage,
+      ),
+    );
+  }
+
+  bool showSingleImageOnFirstPage() =>
+      _activePreferences.read(ReaderPreferences.showSingleImageOnFirstPage);
 
   /// The number of images displayed on one screen
-  int get imagesPerPage {
-    if (mode.isContinuous) return 1;
-    if (isPortrait) {
-      return appdata.settings
-          .readerSettings(cid, type.sourceKey)
-          .readerScreenPicNumberForPortrait;
-    } else {
-      return appdata.settings
-          .readerSettings(cid, type.sourceKey)
-          .readerScreenPicNumberForLandscape;
-    }
+  int get imagesPerPage => _readImagesPerPage(_activePreferences);
+
+  int _readImagesPerPage(ReaderPreferenceStore preferences) {
+    if (mode.isContinuous || appdata.settings.tvLowMemoryEnabled) return 1;
+    return preferences
+        .read(
+          isPortrait
+              ? ReaderPreferences.readerScreenPicNumberForPortrait
+              : ReaderPreferences.readerScreenPicNumberForLandscape,
+        )
+        .toInt();
   }
 
   /// Check if the number of images per page has changed.

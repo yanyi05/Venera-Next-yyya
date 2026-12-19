@@ -11,11 +11,13 @@ import 'package:venera_next/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_next/features/favorites/favorites.dart';
 import 'package:venera_next/features/history/history.dart';
 import 'package:venera_next/features/local_comics/local_comics.dart';
+import 'package:venera_next/features/settings/settings.dart';
 import 'package:venera_next/foundation/image_provider/cached_image.dart';
 import 'package:venera_next/foundation/log.dart';
 import 'package:venera_next/foundation/appdata.dart';
 import 'package:venera_next/foundation/application_preferences.dart';
 import 'package:venera_next/foundation/global_preference_store.dart';
+import 'package:venera_next/foundation/keyword_settings_store.dart';
 
 import 'core_bootstrap.dart';
 
@@ -28,18 +30,33 @@ Future<void> init(CoreBootstrap core) async {
           required String id,
           required String sourceKey,
           String? cover,
+          required bool useListCover,
           String? title,
           int? heroID,
         }) => ComicPage(
           id: id,
           sourceKey: sourceKey,
           cover: cover,
+          useListCover: useListCover,
           title: title,
           heroID: heroID,
         ),
     addFavorite: addFavorite,
+    keywordRuleEditor: (context, rule) => showKeywordRuleEditor(
+      context,
+      target: BlockedKeywordList.comics,
+      rule: rule,
+    ),
     tileStateResolver: _resolveComicTileState,
     tileImageProviderResolver: _resolveComicTileImageProvider,
+    coverRefreshResolver: (comic) {
+      if (comic is LocalComic || comic.sourceKey == 'local') {
+        return ComicTileCoverRefresh.disabled;
+      }
+      return comic is FavoriteItem || comic is History
+          ? ComicTileCoverRefresh.metadata
+          : ComicTileCoverRefresh.list;
+    },
     addStateListener: (listener) {
       HistoryManager().addListener(listener);
       LocalFavoritesManager().addListener(listener);

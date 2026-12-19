@@ -3,10 +3,8 @@ import 'package:venera_next/foundation/global_preference_store.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:venera_next/components/appbar.dart';
 import 'package:venera_next/components/loading.dart';
 import 'package:venera_next/components/navigation_bar.dart';
-import 'package:venera_next/components/pop_up_widget.dart';
 import 'package:venera_next/components/scroll.dart';
 import 'package:venera_next/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_next/routing/app_navigation.dart';
@@ -16,10 +14,13 @@ import 'package:venera_next/features/comic_source/comic_source.dart';
 import 'package:venera_next/foundation/global_state.dart';
 import 'package:venera_next/foundation/res.dart';
 import 'package:venera_next/routing/page_jump_target.dart';
-import 'package:venera_next/routing/settings.dart';
-import 'package:venera_next/foundation/extensions.dart';
 import 'package:venera_next/foundation/translations.dart';
-import 'package:venera_next/foundation/widget_utils.dart';
+
+import 'package:venera_next/components/discovery_options.dart';
+import 'package:venera_next/routing/discovery_catalog.dart';
+import 'package:venera_next/routing/discovery_management.dart';
+import 'package:venera_next/components/discovery_page_state.dart';
+import 'package:venera_next/routing/discovery_toolbar.dart';
 
 class ExplorePage extends StatefulWidget {
   const ExplorePage({super.key});
@@ -28,47 +29,40 @@ class ExplorePage extends StatefulWidget {
   State<ExplorePage> createState() => _ExplorePageState();
 }
 
-class _ExplorePageState extends State<ExplorePage>
-    with TickerProviderStateMixin, AutomaticKeepAliveClientMixin<ExplorePage> {
-  late TabController controller;
+class _ExplorePageState extends DiscoveryPageState<ExplorePage>
+    with AutomaticKeepAliveClientMixin<ExplorePage> {
+  @override
+  DiscoverySection get section => DiscoverySection.explore;
+
+  @override
+  List<DiscoveryItem> readItems() => enabledDiscoveryItems(section);
+
+  @override
+  Listenable? get catalogListenable => ComicSourceManager.current;
+
+  List<String> get pages => pageIds;
 
   bool showFB = true;
+  bool? _pendingFab;
+  bool _fabFramePending = false;
+
+  void _setFabVisible(bool visible) {
+    _pendingFab = visible;
+    if (_fabFramePending) return;
+    _fabFramePending = true;
+    // Rebinding TabBarView can emit scroll notifications during its build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _fabFramePending = false;
+      final next = _pendingFab;
+      _pendingFab = null;
+      if (mounted && next != null && showFB != next) {
+        setState(() => showFB = next);
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
 
   double location = 0;
-
-  late List<String> pages;
-
-  ComicSourceManager? _sources;
-
-  void _onRegistryChanged() {
-    onSettingsChanged();
-    if (mounted) setState(() {});
-  }
-
-  void onSettingsChanged() {
-    var explorePages = GlobalPreferenceStore(
-      appdata.settings,
-    ).read(DiscoveryPreferences.explorePages);
-    var all = ComicSource.all()
-        .map((e) => e.explorePages)
-        .expand((e) => e.map((e) => e.title))
-        .toList();
-    explorePages = explorePages.where((e) => all.contains(e)).toList();
-    if (!pages.isEqualTo(explorePages)) {
-      final previous = controller;
-      final selected = pages.elementAtOrNull(controller.index);
-      setState(() {
-        pages = explorePages;
-        final selectedIndex = pages.indexOf(selected ?? '');
-        controller = TabController(
-          length: pages.length,
-          vsync: this,
-          initialIndex: selectedIndex < 0 ? 0 : selectedIndex,
-        );
-      });
-      previous.dispose();
-    }
-  }
 
   void onNaviItemTapped(int index) {
     if (index == 2 && pages.isNotEmpty) {
@@ -79,40 +73,24 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   void addPage() {
-    showPopUpWidget(appNavigation.rootContext, setExplorePagesWidget());
+    showDiscoveryManagement(context, section);
   }
 
   NaviPaneState? naviPane;
 
   @override
-  void initState() {
-    pages = GlobalPreferenceStore(
-      appdata.settings,
-    ).read(DiscoveryPreferences.explorePages);
-    var all = ComicSource.all()
-        .map((e) => e.explorePages)
-        .expand((e) => e.map((e) => e.title))
-        .toList();
-    pages = pages.where((e) => all.contains(e)).toList();
-    controller = TabController(length: pages.length, vsync: this);
-    appdata.settings.addListener(onSettingsChanged);
-    _sources = ComicSourceManager.current;
-    _sources?.addListener(_onRegistryChanged);
-    NaviPane.of(context).addNaviItemTapListener(onNaviItemTapped);
-    super.initState();
-  }
-
-  @override
   void didChangeDependencies() {
-    naviPane = NaviPane.of(context);
     super.didChangeDependencies();
+    final next = context.findAncestorStateOfType<NaviPaneState>();
+    if (!identical(naviPane, next)) {
+      naviPane?.removeNaviItemTapListener(onNaviItemTapped);
+      naviPane = next;
+      naviPane?.addNaviItemTapListener(onNaviItemTapped);
+    }
   }
 
   @override
   void dispose() {
-    controller.dispose();
-    _sources?.removeListener(_onRegistryChanged);
-    appdata.settings.removeListener(onSettingsChanged);
     naviPane?.removeNaviItemTapListener(onNaviItemTapped);
     super.dispose();
   }
@@ -133,27 +111,45 @@ class _ExplorePageState extends State<ExplorePage>
     ),
   );
 
-  Tab buildTab(String i) {
-    var comicSource = ComicSource.all().firstWhere(
-      (e) => e.explorePages.any((e) => e.title == i),
-    );
-    return Tab(text: i.ts(comicSource.key), key: Key(i));
-  }
+  Widget buildBody(String i) => Material(
+    key: PageStorageKey(i),
+    child: _SingleExplorePage(
+      i,
+      key: ObjectKey(items.firstWhere((item) => item.id == i).owner),
+    ),
+  );
 
-  Widget buildBody(String i) =>
-      Material(child: _SingleExplorePage(i, key: PageStorageKey(i)));
+  Widget get toolbar {
+    final currentId = selectedItem?.id;
+    final source = currentId == null
+        ? null
+        : ComicSource.all()
+              .where(
+                (source) =>
+                    source.explorePages.any((page) => page.title == currentId),
+              )
+              .firstOrNull;
+    return DiscoveryToolbar(
+      section: section,
+      items: items,
+      current: currentId,
+      onSelected: selectPage,
+      controller: controller,
+      verificationSourceKey: source?.key,
+      onVerificationReturned: refresh,
+    );
+  }
 
   Widget buildEmpty() {
     var msg = "No Explore Pages".tl;
-    msg += '\n';
     VoidCallback onTap;
     if (ComicSource.isEmpty) {
+      msg += '\n';
       msg += "Please add some sources".tl;
       onTap = () {
         context.to(() => ComicSourcePage());
       };
     } else {
-      msg += "Please check your settings".tl;
       onTap = addPage;
     }
     return NetworkError(
@@ -168,69 +164,36 @@ class _ExplorePageState extends State<ExplorePage>
   Widget build(BuildContext context) {
     super.build(context);
     if (pages.isEmpty) {
-      return buildEmpty();
+      return Column(
+        children: [
+          toolbar,
+          Expanded(child: buildEmpty()),
+        ],
+      );
     }
-
-    Widget tabBar = Material(
-      child: AppTabBar(
-        key: PageStorageKey(pages.toString()),
-        tabs: pages.map((e) => buildTab(e)).toList(),
-        controller: controller,
-        actionButton: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AnimatedBuilder(
-              animation: controller,
-              builder: (context, _) {
-                final source = ComicSource.all()
-                    .where(
-                      (source) => source.explorePages.any(
-                        (page) => page.title == pages[controller.index],
-                      ),
-                    )
-                    .firstOrNull;
-                return SourceVerificationButton(sourceKey: source?.key);
-              },
-            ),
-            TabActionButton(
-              icon: const Icon(Icons.add),
-              text: "Add".tl,
-              onPressed: addPage,
-            ),
-          ],
-        ),
-      ),
-    ).paddingTop(context.padding.top);
 
     return Stack(
       children: [
         Positioned.fill(
           child: Column(
             children: [
-              tabBar,
+              toolbar,
               Expanded(
                 child: NotificationListener<ScrollNotification>(
                   onNotification: (notifications) {
                     if (notifications.metrics.axis == Axis.horizontal) {
-                      if (!showFB) {
-                        setState(() {
-                          showFB = true;
-                        });
-                      }
+                      _setFabVisible(true);
                       return true;
                     }
 
                     var current = notifications.metrics.pixels;
                     var overflow = notifications.metrics.outOfRange;
-                    if (current > location && current != 0 && showFB) {
-                      setState(() {
-                        showFB = false;
-                      });
+                    final visible = _pendingFab ?? showFB;
+                    if (current > location && current != 0 && visible) {
+                      _setFabVisible(false);
                     } else if ((current < location - 50 || current == 0) &&
-                        !showFB) {
-                      setState(() {
-                        showFB = true;
-                      });
+                        !visible) {
+                      _setFabVisible(true);
                     }
                     if ((current > location || current < location - 50) &&
                         !overflow) {

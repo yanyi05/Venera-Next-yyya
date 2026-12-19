@@ -22,7 +22,9 @@ jobs:
       HARMONYOS_PREVIEW_NEXT: ${{ github.ref_type != 'tag' }}
       RUSTUP_TOOLCHAIN: '1.92.0'
       PUB_HOSTED_URL: https://pub.dev
-      FLUTTER_STORAGE_BASE_URL: https://storage.flutter-io.cn
+      # GitHub-hosted runners use Flutter's official storage. OHOS artifacts
+      # continue to use their separate pinned upstream storage below.
+      FLUTTER_STORAGE_BASE_URL: https://storage.googleapis.com
       FLUTTER_OHOS_STORAGE_BASE_URL: https://flutter-ohos.obs.cn-south-1.myhuaweicloud.com
       FLUTTER_GIT_URL: https://gitcode.com/CPF-Flutter/flutter_flutter.git
     defaults:
@@ -148,7 +150,7 @@ jobs:
       - name: Analyze test build and audit the real reader HAP
         run: python3 tool/harmonyos/ci_full_app.py --flutter-sdk "$FLUTTER_OH_SDK"
 
-      - name: Independently verify all five release assets
+      - name: Independently verify the required release assets and repository guides
         working-directory: release
         run: |
           options=()
@@ -162,6 +164,21 @@ jobs:
           name: harmonyos-release
           path: harmonyos/build/harmonyos/ci/release-artifacts/*
           if-no-files-found: error
+          retention-days: 30
+
+      - name: Generate an exact-HAP device acceptance template with no passing claims
+        working-directory: release
+        run: |
+          python3 .github/scripts/harmonyos_release.py runtime-template \
+            --manifest ../harmonyos/build/harmonyos/ci/release-artifacts/harmonyos-manifest.json \
+            --output ../harmonyos/build/harmonyos/ci/runtime-acceptance/harmonyos-runtime-acceptance.json
+
+      - name: Upload the separate device acceptance template
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: harmonyos-runtime-acceptance-template
+          path: harmonyos/build/harmonyos/ci/runtime-acceptance/harmonyos-runtime-acceptance.json
+          if-no-files-found: error
           retention-days: 14
 
       - name: Record the packaging outcome without claiming device acceptance
@@ -171,7 +188,7 @@ jobs:
           import json, os
           from pathlib import Path
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write('## HarmonyOS beta build\n\n')
+              summary.write('## HarmonyOS HAP build\n\n')
               for label, name in (('SDK', 'ci/sdk'), ('blank', 'ci/blank-build'),
                                   ('core native', 'native/native-build'),
                                   ('reader native', 'full-native/extra-native-build'),
@@ -179,7 +196,7 @@ jobs:
                   path = Path(f'build/harmonyos/{name}.json')
                   status = json.loads(path.read_text())['status'] if path.exists() else 'not completed'
                   summary.write(f'- {label}: `{status}`\n')
-              summary.write('\nUnsigned ARM64 phone/tablet beta only. No signing, device installation, '
+              summary.write('\nUnsigned ARM64 phone/tablet HAP. No signing, device installation, '
                             'certificate renewal or feature acceptance is claimed. This job does not publish a release.\n')
           PY
 
@@ -191,6 +208,7 @@ jobs:
           path: |
             harmonyos/build/harmonyos/ci/*.json
             harmonyos/build/harmonyos/ci/logs/*.txt
+            harmonyos/build/harmonyos/ci/full-app-tests/*
             harmonyos/build/harmonyos/native/native-build.json
             harmonyos/build/harmonyos/full-native/extra-native-build.json
           if-no-files-found: warn

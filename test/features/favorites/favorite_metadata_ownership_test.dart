@@ -32,7 +32,7 @@ import 'package:venera_next/network/request_scope.dart';
 import 'package:venera_next/routing/app_navigation.dart';
 import 'package:window_manager/window_manager.dart';
 
-import '../../components/sidebar_presentation_test.dart'
+import '../../support/sidebar_test_support.dart'
     show pumpSidebar, settleSidebarWork, sidebarCauses;
 
 class _Navigator extends Navigator {
@@ -99,7 +99,7 @@ class _Source extends Fake implements ComicSource {
   };
 }
 
-class _History extends Fake implements HistoryManager {
+class _History extends Fake with ChangeNotifier implements HistoryManager {
   @override
   History? find(String id, ComicType type) => null;
 }
