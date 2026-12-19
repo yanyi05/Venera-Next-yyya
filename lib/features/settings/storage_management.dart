@@ -6,6 +6,8 @@ import 'package:venera_next/foundation/file_system.dart';
 import 'package:venera_next/foundation/comic_type.dart';
 import 'package:venera_next/features/history/history_manager.dart';
 import 'package:venera_next/features/local_comics/local.dart';
+import 'package:venera_next/features/local_comics/local_download_cleanup_page.dart';
+import 'cache_cleanup.dart';
 
 class StorageManagementPage extends StatefulWidget {
   const StorageManagementPage({super.key});
@@ -252,6 +254,28 @@ class _StorageManagementPageState extends State<StorageManagementPage> {
                     : bytesToReadableString(book.bytes!),
               ),
             ),
+          const Divider(height: 32),
+          ListTile(
+            title: const Text('过期缓存与内存管理'),
+            subtitle: const Text('仅清理过期缓存、释放可回收图片内存；保留本地下载'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () async {
+              await Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const CacheCleanupSettings()),
+              );
+              if (mounted) unawaited(_load());
+            },
+          ),
+          ListTile(
+            title: const Text('本地下载清理'),
+            subtitle: const Text('选择整本或章节删除，保留收藏和阅读记录'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => const LocalDownloadCleanupPage(),
+              ),
+            ),
+          ),
         ],
       ),
     );

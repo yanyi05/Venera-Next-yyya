@@ -11,6 +11,10 @@ abstract class DownloadTask with ChangeNotifier {
   bool get isPaused;
 
   bool get isWaitingToRetry => false;
+  bool get isAutomatic => false;
+  bool get canAutomaticallyResume => false;
+  void prepareManualResume() {}
+  void pauseForScheduling() => pause();
 
   bool get isAwaitingMissingPages => false;
 

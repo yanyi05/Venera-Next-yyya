@@ -18,6 +18,7 @@ import 'package:venera_next/features/follow_updates/follow_updates.dart';
 import 'package:venera_next/app_runtime/background_sync.dart';
 import 'package:venera_next/app_runtime/interactive_platform_bindings.dart';
 import 'package:venera_next/app_runtime/window_placement.dart';
+import 'package:venera_next/app_runtime/smart_downloads.dart';
 import 'package:venera_next/app_runtime/windows_hotkey.dart';
 import 'package:venera_next/components/window_hotkey_scope.dart';
 import 'package:venera_next/foundation/global_preference_store.dart';
@@ -221,6 +222,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (widget.host.isClosing) return;
     _mount = widget.host.attach(
       stop: () {
+        SmartDownloadsRuntime.instance.stop();
         _backgroundSync.stop();
         _cancelStartupUpdates();
       },
@@ -237,6 +239,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         _interactiveBindings.start();
         _backgroundSync.start();
         _followUpdates.start();
+        SmartDownloadsRuntime.instance.start();
         _updateCompletion.start();
         unawaited(
           _startupUpdates.start().catchError((Object error, StackTrace stack) {
@@ -309,8 +312,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (widget.host.isClosing) return;
     if (state == AppLifecycleState.resumed) {
+      SmartDownloadsRuntime.instance.start();
       _dataSync.checkForAutomaticSync();
       _library.source.synchronizer.checkForAutomaticSync();
+    }
+    if (state == AppLifecycleState.paused) {
+      SmartDownloadsRuntime.instance.stop();
     }
     if (!App.isMobile ||
         !GlobalPreferenceStore(

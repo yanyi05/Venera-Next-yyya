@@ -739,7 +739,10 @@
     "routing/page_replacement.dart",
     "routing/settings.dart",
     "routing/webview.dart",
-    "routing/windows_webview_environment.dart"
+    "routing/windows_webview_environment.dart",
+    "features/local_comics/local_download_cleanup_page.dart",
+    "features/settings/cache_cleanup.dart",
+    "features/settings/smart_downloads.dart"
   ],
   "acyclic_business_files": [
     "foundation/app.dart",
@@ -1148,7 +1151,12 @@
     "network/shared_image_requests.dart",
     "network/shared_request_stream.dart",
     "network/webdav.dart",
-    "routing/cloudflare_verification.dart"
+    "routing/cloudflare_verification.dart",
+    "app_runtime/smart_downloads.dart",
+    "features/local_comics/download_policy.dart",
+    "features/local_comics/local_download_removal.dart",
+    "features/local_comics/smart_download_policy.dart",
+    "foundation/smart_download_request.dart"
   ],
   "pending_review_files": []
 }

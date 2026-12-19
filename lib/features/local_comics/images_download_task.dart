@@ -1,4 +1,6 @@
 import 'package:venera_next/foundation/operation_failure.dart';
+import 'package:venera_next/foundation/reading_activity.dart';
+import 'package:venera_next/foundation/reading_energy.dart';
 import 'local_chapter_storage.dart';
 import 'package:venera_next/foundation/global_preference_store.dart';
 import 'package:venera_next/foundation/application_preferences.dart';
@@ -23,6 +25,8 @@ import 'package:venera_next/foundation/file_interaction.dart';
 import 'download_task.dart';
 import 'download_directory_allocator.dart';
 import 'download_retry.dart';
+import 'download_policy.dart';
+import 'smart_download_policy.dart';
 
 class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   final ComicSource source;
@@ -34,6 +38,24 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
 
   /// chapters to download. If null, all chapters will be downloaded.
   final List<String>? chapters;
+  final bool automatic;
+  bool _automaticUserPaused = false;
+  @override
+  bool get isAutomatic => automatic;
+  @override
+  bool get canAutomaticallyResume =>
+      automatic && !_automaticUserPaused && !isError;
+  @override
+  void prepareManualResume() {
+    _automaticUserPaused = false;
+  }
+
+  @override
+  void pauseForScheduling() {
+    final wasUserPaused = _automaticUserPaused;
+    pause();
+    _automaticUserPaused = wasUserPaused;
+  }
 
   @override
   String get id => comicId;
@@ -50,6 +72,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     this.comic,
     this.chapters,
     this.comicTitle,
+    this.automatic = false,
     bool? skipUnavailableImages,
     Stream<ImageDownloadProgress> Function(String, String)? loadThumbnail,
     ComicImageLoader? loadImage,
@@ -219,11 +242,21 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   String? get cover => _cover ?? comic?.cover;
 
   @override
-  String get message => isAwaitingMissingPages
-      ? _incompleteMessage
-      : isWaitingToRetry
-      ? 'Connection interrupted. Waiting to retry...'.tl
-      : _message;
+  String get message {
+    if (automatic && !isError) {
+      if (_automaticUserPaused) return '智能预下载 · 已手动暂停';
+      if (ReadingEnergyPolicy.instance.deferAutomaticDownloads) {
+        return '智能预下载 · 等待设备降温或退出低电量模式';
+      }
+      if (!AutomaticDownloadGate.allowed) return '智能预下载 · 等待网络／充电条件';
+    }
+    final value = isAwaitingMissingPages
+        ? _incompleteMessage
+        : isWaitingToRetry
+        ? 'Connection interrupted. Waiting to retry...'.tl
+        : _message;
+    return automatic ? '智能预下载 · $value' : value;
+  }
 
   String get _incompleteMessage => [
     'Waiting for missing pages. Downloaded pages are available in the local library.'
@@ -245,13 +278,17 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
 
   @override
   void pause() {
+    if (automatic) _automaticUserPaused = true;
     if (isPaused) return;
     _message = "Paused".tl;
     _stopRun();
     notifyListeners();
   }
 
+  Completer<void> _runStopped = Completer<void>();
+
   void _stopRun() {
+    if (!_runStopped.isCompleted) _runStopped.complete();
     _runGeneration++;
     _isRunning = false;
     _currentSpeed = 0;
@@ -309,8 +346,16 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
 
   var tasks = <int, _ImageDownloadWrapper>{};
 
-  int get _maxConcurrentTasks =>
-      GlobalPreferenceStore(appdata.settings).network.downloadThreads;
+  int get _maxConcurrentTasks {
+    final configured = GlobalPreferenceStore(
+      appdata.settings,
+    ).network.downloadThreads;
+    // Drain already-started transfers; admit only one new image while reading.
+    return readingDownloadConcurrency(
+      configured,
+      reading: ReadingActivity.instance.isReading,
+    );
+  }
 
   int _runGeneration = 0;
 
@@ -330,7 +375,34 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       if (!_isCurrentRun(generation)) {
         throw OperationFailure.message('Canceled', kind: FailureKind.cancelled);
       }
-      return Res(await _retry!.run(task, retryUnknown: true));
+      return Res(
+        await _retry!.run(() async {
+          while ((automatic &&
+                  ReadingEnergyPolicy.instance.deferAutomaticDownloads) ||
+              ReaderImagePriority.instance.hasPendingImages) {
+            if (automatic &&
+                ReadingEnergyPolicy.instance.deferAutomaticDownloads) {
+              await ReadingEnergyPolicy.instance.waitForAutomaticDownloads(
+                _runStopped.future,
+              );
+            }
+            if (!_isCurrentRun(generation)) break;
+            if (ReaderImagePriority.instance.hasPendingImages) {
+              await ReaderImagePriority.instance.waitUntilIdle(
+                _runStopped.future,
+              );
+            }
+            if (!_isCurrentRun(generation)) break;
+          }
+          if (!_isCurrentRun(generation)) {
+            throw OperationFailure.message(
+              'Canceled',
+              kind: FailureKind.cancelled,
+            );
+          }
+          return task();
+        }, retryUnknown: true),
+      );
     } catch (error, stack) {
       return Res.fromException(error, stack);
     }
@@ -366,7 +438,11 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
 
   @override
   void resume() {
+    if (automatic && (_automaticUserPaused || !AutomaticDownloadGate.allowed)) {
+      return;
+    }
     if (_isRunning) return;
+    _runStopped = Completer<void>();
     _awaitingMissingPages = false;
     final generation = ++_runGeneration;
     _retry = DownloadRetry(
@@ -419,6 +495,13 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     }
 
     if (path == null) {
+      if (automatic &&
+          (chapters == null ||
+              comic!.chapters == null ||
+              !chapters!.every(comic!.chapters!.ids.contains))) {
+        _setError('智能预下载章节已变化，请手动选择下载');
+        return;
+      }
       try {
         final allocation = _allocationFuture = _allocateOutput();
         try {
@@ -625,6 +708,8 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   Map<String, dynamic> toJson() {
     return {
       "type": "ImagesDownloadTask",
+      "automatic": automatic,
+      "automaticUserPaused": _automaticUserPaused,
       "source": source.key,
       "comicId": comicId,
       "comic": comic?.toJson(),
@@ -673,7 +758,9 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
                 ? null
                 : ComicDetails.fromJson(json["comic"]),
             chapters: ListOrNull.from(json["chapters"]),
+            automatic: json['automatic'] == true,
           )
+          .._automaticUserPaused = json['automaticUserPaused'] == true
           ..path = json["path"]
           .._cover = json["cover"]
           .._images = images
@@ -852,9 +939,15 @@ class _ImageDownloadWrapper {
             continue;
           }
           var file = saveTo.joinFile(fileName);
-          final activeWrite = file
-              .writeAsBytes(progress.imageBytes!)
-              .then<void>((_) {});
+          final partial = saveTo.joinFile('$fileName.part');
+          final activeWrite = () async {
+            try {
+              await partial.writeAsBytes(progress.imageBytes!);
+              if (!isCancelled) await partial.rename(file.path);
+            } finally {
+              if (await partial.exists()) await partial.delete();
+            }
+          }();
           _activeWrite = activeWrite;
           try {
             await activeWrite;

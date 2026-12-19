@@ -55,6 +55,7 @@ dependencies:
   webdav_client:
     path: packages/webdav_client
   battery_plus: ^7.1.2
+  connectivity_plus: 6.1.5
   local_auth: ^3.0.2
   venera_saf:
     path: packages/venera_saf

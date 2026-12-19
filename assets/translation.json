@@ -1,5 +1,9 @@
 {
   "zh_CN": {
+    "Download next 10 chapters": "下载阅读位置之后的 10 章",
+    "Read a chapter first, or select chapters manually.": "请先阅读一章，或手动选择章节。",
+    "No remaining chapters to download in the next 10.": "后续 10 章均已下载，或已到最后一章。",
+    "After @chapter: download @count chapters": "从「@chapter」之后下载 @count 章",
     "Website verification": "网站验证",
     "Choose source to verify": "选择要验证的漫画源",
     "No source provides website verification": "此漫画源尚未提供网页验证入口",
@@ -1237,6 +1241,10 @@
     "Nicknames: @count": "共 @count 个昵称"
   },
   "zh_TW": {
+    "Download next 10 chapters": "下載閱讀位置之後的 10 章",
+    "Read a chapter first, or select chapters manually.": "請先閱讀一章，或手動選擇章節。",
+    "No remaining chapters to download in the next 10.": "後續 10 章均已下載，或已到最後一章。",
+    "After @chapter: download @count chapters": "從「@chapter」之後下載 @count 章",
     "Website verification": "網站驗證",
     "Choose source to verify": "選擇要驗證的漫畫源",
     "No source provides website verification": "此漫畫源尚未提供網頁驗證入口",
@@ -2474,6 +2482,10 @@
     "Nicknames: @count": "共 @count 個暱稱"
   },
   "de_DE": {
+    "Download next 10 chapters": "Nächste 10 Kapitel herunterladen",
+    "Read a chapter first, or select chapters manually.": "Lies zuerst ein Kapitel oder wähle Kapitel manuell aus.",
+    "No remaining chapters to download in the next 10.": "Keine weiteren Kapitel in den nächsten 10 herunterzuladen.",
+    "After @chapter: download @count chapters": "Nach @chapter: @count Kapitel herunterladen",
     "Website verification": "Website-Verifizierung",
     "Choose source to verify": "Quelle zur Verifizierung auswählen",
     "No source provides website verification": "Diese Quelle bietet keine Website-Verifizierung",
@@ -3711,6 +3723,10 @@
     "Nicknames: @count": "@count Nicknames"
   },
   "ja_JP": {
+    "Download next 10 chapters": "現在の読書位置の次の10話をダウンロード",
+    "Read a chapter first, or select chapters manually.": "先に1話読むか、手動で章を選択してください。",
+    "No remaining chapters to download in the next 10.": "次の10話に未ダウンロードの章はありません。",
+    "After @chapter: download @count chapters": "「@chapter」の次の@count話をダウンロード",
     "Website verification": "Webサイト認証",
     "Choose source to verify": "認証するソースを選択",
     "No source provides website verification": "このソースはWebサイト認証に対応していません",

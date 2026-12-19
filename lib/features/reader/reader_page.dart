@@ -32,6 +32,7 @@ import 'package:venera_next/foundation/image_provider/reader_image.dart';
 import 'package:venera_next/foundation/reader_diagnostics.dart';
 import 'package:venera_next/foundation/reading_activity.dart';
 import 'package:venera_next/foundation/reading_energy.dart';
+import 'package:venera_next/foundation/smart_download_request.dart';
 import 'package:venera_next/foundation/global_preference_store.dart';
 import 'package:venera_next/foundation/application_preferences.dart';
 import 'diagnostics_dialog.dart';
@@ -1203,6 +1204,11 @@ class ReaderState extends State<Reader>
   Future<void> _closeSession({bool background = false}) {
     if (_sessionClosing case final closing?) return closing;
     if (!background) _freezeSession();
+    final visits = Map<String, int>.of(_automaticChapterVisits);
+    final completed = Set<String>.of(_automaticCompletedChapters);
+    final automaticLibrary = LocalManager.current;
+    final automaticType = type;
+    final comicId = cid;
     final closing = _sessionClosing = _session.dispose();
     _exitFrame?.removeCloseStartListener(_holdWindowSession);
     _exitFrame?.removeCloseFailureListener(_resumeWindowSession);
@@ -1217,6 +1223,19 @@ class ReaderState extends State<Reader>
     unawaited(
       closing.then<void>(
         (_) {
+          if (visits.isNotEmpty &&
+              identical(automaticLibrary, LocalManager.current)) {
+            try {
+              automaticLibrary?.recordAutomaticReading(
+                comicId,
+                automaticType,
+                visits,
+                completed,
+              );
+            } catch (error, stack) {
+              Log.error('Automatic download reading', error, stack);
+            }
+          }
           _releaseSessionHost?.call();
           _releaseSessionHost = null;
         },
@@ -2145,7 +2164,22 @@ class ReaderState extends State<Reader>
     _session.setContentReady(false);
   }
 
-  void onReaderContentReady() => _session.setContentReady(true);
+  void onReaderContentReady() {
+    _session.setContentReady(true);
+    final chapters = widget.chapters;
+    if (!_sessionFrozen && type != ComicType.local && chapters != null) {
+      SmartDownloadRequests.instance.publish(
+        SmartDownloadTarget(
+          source: type.sourceKey,
+          comic: cid,
+          title: widget.name,
+          directory: App.dataPath,
+          chapter: eid,
+          chapters: chapters.ids.toList(),
+        ),
+      );
+    }
+  }
 
   @override
   void didHaveMemoryPressure() {
@@ -2305,6 +2339,9 @@ class ReaderState extends State<Reader>
     if (!_stateDisposed) _targetValidity.value++;
   }
 
+  final _automaticChapterVisits = <String, int>{};
+  final _automaticCompletedChapters = <String>{};
+
   void updateHistory() {
     // Initial layout and orientation can update the viewport before images
     // arrive. Keep the saved image index intact until loading/migration ends.
@@ -2324,6 +2361,10 @@ class ReaderState extends State<Reader>
         layout: pageLayout,
         time: DateTime.now(),
       );
+      if (images!.isNotEmpty && history!.page >= images!.length) {
+        _automaticCompletedChapters.add(eid);
+      }
+      _automaticChapterVisits[eid] = DateTime.now().millisecondsSinceEpoch;
       _session.scheduleProgress(write: _readerHistory.stageProgress());
       // A content/animation completion can arrive after the reader's own exit
       // task returned while another owner is still preparing. Register the

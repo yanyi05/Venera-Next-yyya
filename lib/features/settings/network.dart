@@ -6,6 +6,7 @@ import 'package:venera_next/components/appbar.dart';
 import 'package:venera_next/components/pop_up_widget.dart';
 import 'package:venera_next/components/scroll.dart';
 import 'package:venera_next/features/settings/setting_components.dart';
+import 'smart_downloads.dart';
 import 'package:venera_next/components/settings_save_state.dart';
 import 'package:venera_next/foundation/appdata.dart';
 import 'package:venera_next/foundation/context.dart';
@@ -46,6 +47,13 @@ class _NetworkSettingsState extends State<NetworkSettings> {
               'Applies only to new image download tasks. Existing tasks keep their own setting.'
                   .tl,
           preference: NetworkPreferences.skipUnavailableDownloadImages,
+        ).toSliver(),
+        ListTile(
+          title: const Text('智能预下载'),
+          subtitle: const Text('网络、充电条件、提前章节数及自动清理'),
+          leading: const Icon(Icons.download_for_offline_outlined),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => context.to(() => const SmartDownloadSettingsPage()),
         ).toSliver(),
       ],
     );
