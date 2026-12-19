@@ -63,3 +63,22 @@ Windows 调试程序位于 `build/windows/x64/runner/Debug/VeneraNext.exe`。之
 不能将启动诊断与防御性修改视为原白屏闪退已修复。仍需出问题的 iPhone 系统 `.ips` 崩溃记录，以区分签名、原生库和 Dart 初始化阶段的问题；当前没有该记录。
 
 裁剪和资源策略的具体上限、格式限制与使用入口见 [阅读工具说明](../user/yyya-reader-tools.zh.md)。没有测量真实漫画站点网络、设备帧率、耗电或温度收益。
+
+## 升级至官方 v1.20.2 与两分支整合（2026-12-19）
+
+在独立工作树 `Venera-Next-yyya-1.20.2` 的新分支 `sync/yyya-v1.20.2` 上完成升级，原有工作目录与分支（`feature/iphone-reader-improvements` `4488236`、`reader-mask-tools` `be99fea`）保持未动。
+
+- **阶段 A（`54ee0b7`）**：以双父提交合并 `4488236` 与上游 `v1.20.2`（`b0419ab`，1.20.2+259），解决 18 个冲突文件。统一更新源配置 `ApplicationDistribution`（默认 `yanyi05/Venera-Next-yyya`，跳过无本 fork 可信索引的 Pages 回退，保留独立上游浏览入口）；合并按书白边裁剪（默认关闭、自动每边 ≤20%、手动四边每边 ≤40%、保留上游奇偶页互换与遮罩保护）；接入 `ReaderResourceBudget` / `ReaderPreloadPlan` / `ReaderImageText` 安全保护、启动恢复诊断与缓存 `cover_validation`。
+- **阶段 B1/B2（`eae4457`）**：移植逐图横带裁切（`image_crop_bands`、`image_band_transform`、`reader_image_address`、`reader_image_crops`、`image_banner_crop`、`reader_image_banner_crops`、`reader_image_banner_crop_editor`、`reading_activity`）及 `assets/init.js` 源端 `cropBands`/`getPixel`/`removeHorizontalBands` API、`cache.db` 的 `raw` 列与 `@original` 未修改原图缓存；兼容 `readerImageBannerCrops` 旧单段/新多段格式，与逐图遮罩共存（遮罩基于原图坐标）。详述见 [源图片裁切说明](source_image_cropping.zh.md)。
+- **阶段 B3（`aaead3a`）**：在详情页、缩略图菜单、分类页、排行页、发现页工具栏、收藏、历史、聚合搜索与搜索结果页补齐“网站验证”入口及返回后精准重试。
+- **阶段 B4（`42aa623`）**：移植 `interfaceCustomization`（设备本机字段，不进同步）、阅读器/主页工具栏与底部导航拖动排序与隐藏、与上游 `HomePreferences` 的双向兼容同步、点击分区（中央菜单区 20%–60% 及两侧动作）与设置页入口；保留上游赞助页与署名，并在关于页保留 `GitHub (yyya)` 与上游 `Github` 链接。
+- **阶段 C（`d9ec73d`）**：移植 iOS 能量状态流（`venera/reader_energy`，使用 v1.20.2 安全 `registrar.messenger()`）、分钟边界状态轮询、`ReaderImagePriority`、长条图缩放保护、`image_downloads` 并发/预读窗口取消、瀑布流 `trimAround` 窗口收缩、阅读期暂停缓存整理与 `ReadingActivity` 协调。
+- **阶段 D（`1953673`）**：引入 `connectivity_plus: 6.1.5`，移植智能预下载（默认关闭、Wi-Fi/蜂窝与充电条件、阅读优先与手动优先、`.part` 原子写入、`429`/`503` `Retry-After` 重试）、延迟到期清理（仅限智能预下载且读至末页，每书至少保留最近 3 章已读智能章节）、“从最后阅读位置下载后续十章”、`cache_cleanup` 与 `local_download_cleanup_page`，统一挂入“空间管理”。
+- **阶段 E（`ad7a179`）**：移植 `lib/features/bangumi/`（连接/断开、搜索、书单导入刷新、绑定解绑、评分评论标签、显式章节映射及读完后延后上传）。令牌仅本机文件保存，不写入设置、普通导出、记录同步或日志；`bangumiPendingProgress` 仅存本机字段。
+- **阶段 F（`6c91bc3`）**：移植多设备记录合并协议与后台 Worker（详述见 [可靠记录同步](reliable_record_sync.zh.md) 与 [阅读期同步让行](sync_reading_priority.zh.md)），并与 v1.20.2 `V117WebDavDataSyncTransfer` 整包备份冲突暂停、`SyncConflict`、`confirmSyncDirection` 共存：记录协议资料走 `MergingDataSyncTransfer`，旧整包资料沿用方向确认与冲突保护，统一由 `DataSyncController` 调度。
+
+### 验证边界
+
+本机为 Windows，没有 macOS/Xcode 与 iPhone 真机，因此本轮的自动化与构建验证覆盖 Windows 与通用 Dart/Python/Rust/C++ 测试；所有 iOS/Swift 编译、IPA 打包、VisionKit 实况文本、能量/低电量告警与冷启动真机表现仍须在 macOS/Xcode 与 iPhone 上完成验收（待验）。Windows 调试启动检查继续通过 `VENERA_TEST_DATA_ROOT` 使用隔离测试目录，不接触真实用户资料。最终测试报告、退出码、日志与构建产物路径以本轮交付记录为准，本文件不预填测试通过数字。
+
+未单独搬入的细粒度差异：`comic_image.dart` 沿用上游 v1.20.2 按帧合并进度的 `_progressFrame`（未另加 120ms `Timer`）；`_cache` 仍为上游的 `Map<int, Size>`（未替换为 `reader-mask-tools` 的 512 上限 LRU 与 `ReaderDisplayImageProvider`）；`image_dimensions.dart` 保留上游 `child`/`builder` 接口（未新增 `sizeBuilder` 与延迟一帧 `ready` 回调）。

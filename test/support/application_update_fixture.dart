@@ -16,14 +16,18 @@ ApplicationReleaseAsset updateTestAsset(
   String repository = applicationReleaseRepository,
 }) {
   final data = bytes ?? updateTestBytes;
-  return ApplicationReleaseAsset.fromJson({
-    'name': name,
-    'state': 'uploaded',
-    'size': data.length,
-    'digest': 'sha256:${sha256.convert(data)}',
-    'browser_download_url':
-        'https://github.com/$repository/releases/download/v2.0.0/${Uri.encodeComponent(name)}',
-  }, 'v2.0.0', repository: repository)!;
+  return ApplicationReleaseAsset.fromJson(
+    {
+      'name': name,
+      'state': 'uploaded',
+      'size': data.length,
+      'digest': 'sha256:${sha256.convert(data)}',
+      'browser_download_url':
+          'https://github.com/$repository/releases/download/v2.0.0/${Uri.encodeComponent(name)}',
+    },
+    'v2.0.0',
+    repository: repository,
+  )!;
 }
 
 class UpdateTestAdapter implements HttpClientAdapter {

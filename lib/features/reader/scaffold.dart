@@ -888,7 +888,9 @@ class ReaderScaffoldState extends State<ReaderScaffold> {
         onShare: share,
         onCropImage: editCrop,
         onEditImageBannerCrop: editImageBannerCrop,
-        onImageText: _imageTextAvailable && !_readingText ? openImageText : null,
+        onImageText: _imageTextAvailable && !_readingText
+            ? openImageText
+            : null,
         onEditImageMask: editImageMask,
         onRevalidateImage: _refreshingImage || widget.revalidateImage == null
             ? null

@@ -1224,40 +1224,46 @@ class ReaderState extends State<Reader>
     }
     _resumeWindowSession();
     unawaited(
-      closing.then<void>(
-        (_) {
-          if (visits.isNotEmpty &&
-              identical(automaticLibrary, LocalManager.current)) {
-            try {
-              automaticLibrary?.recordAutomaticReading(
-                comicId,
-                automaticType,
-                visits,
-                completed,
+      closing
+          .then<void>(
+            (_) {
+              if (visits.isNotEmpty &&
+                  identical(automaticLibrary, LocalManager.current)) {
+                try {
+                  automaticLibrary?.recordAutomaticReading(
+                    comicId,
+                    automaticType,
+                    visits,
+                    completed,
+                  );
+                } catch (error, stack) {
+                  Log.error('Automatic download reading', error, stack);
+                }
+              }
+              if (bangumiCompleted.isNotEmpty) {
+                unawaited(
+                  BangumiService.instance
+                      .completed(sourceKey, comicId, bangumiCompleted)
+                      .catchError((Object error, StackTrace stack) {
+                        Log.error('Bangumi progress', error, stack);
+                      }),
+                );
+              }
+              _releaseSessionHost?.call();
+              _releaseSessionHost = null;
+            },
+            onError: (Object error, StackTrace stack) {
+              Log.error(
+                'Reader',
+                'Failed to close reading session: $error',
+                stack,
               );
-            } catch (error, stack) {
-              Log.error('Automatic download reading', error, stack);
-            }
-          }
-          if (bangumiCompleted.isNotEmpty) {
-            unawaited(
-              BangumiService.instance
-                  .completed(sourceKey, comicId, bangumiCompleted)
-                  .catchError((Object error, StackTrace stack) {
-                    Log.error('Bangumi progress', error, stack);
-                  }),
-            );
-          }
-          _releaseSessionHost?.call();
-          _releaseSessionHost = null;
-        },
-        onError: (Object error, StackTrace stack) {
-          Log.error('Reader', 'Failed to close reading session: $error', stack);
-        },
-      ).whenComplete(() {
-        _releaseSyncReading?.call();
-        _releaseSyncReading = null;
-      }),
+            },
+          )
+          .whenComplete(() {
+            _releaseSyncReading?.call();
+            _releaseSyncReading = null;
+          }),
     );
     return closing;
   }

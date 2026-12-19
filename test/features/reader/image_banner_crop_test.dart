@@ -111,11 +111,9 @@ void main() {
       await ReaderImageBannerCrops.writeBands(address, const [
         Rect.fromLTRB(0, 0, 1, 0.2),
       ]);
-      await ReaderImageMasks.write(
-        address,
-        const [Rect.fromLTRB(0.1, 0.2, 0.5, 0.6)],
-        const Color(0xFFFFFFFF),
-      );
+      await ReaderImageMasks.write(address, const [
+        Rect.fromLTRB(0.1, 0.2, 0.5, 0.6),
+      ], const Color(0xFFFFFFFF));
       final maskedProvider = ReaderImageProvider(
         address.imageKey,
         address.sourceKey,

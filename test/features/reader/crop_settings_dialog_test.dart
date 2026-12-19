@@ -99,8 +99,11 @@ void main() {
       );
       // Left/right-only manual crop uses render crop exclusively (no pixel crop).
       expect(
-        ReaderImageTools.pixelCropForImage(address, fromLegacy, imageNumber: 1)
-            .enabled,
+        ReaderImageTools.pixelCropForImage(
+          address,
+          fromLegacy,
+          imageNumber: 1,
+        ).enabled,
         isFalse,
       );
       expect(
@@ -120,11 +123,9 @@ void main() {
         (left: 0.04, right: 0.12),
       );
       // Mask disables render/pixel crop without deleting stored crop setting.
-      await ReaderImageMasks.write(
-        address,
-        const [Rect.fromLTRB(0.1, 0.1, 0.5, 0.5)],
-        const Color(0xFFFFFFFF),
-      );
+      await ReaderImageMasks.write(address, const [
+        Rect.fromLTRB(0.1, 0.1, 0.5, 0.5),
+      ], const Color(0xFFFFFFFF));
       expect(
         ReaderImageTools.renderInsetsForImage(
           address,
@@ -145,7 +146,11 @@ void main() {
       );
       await ReaderImageMasks.write(address, const [], const Color(0xFFFFFFFF));
       expect(
-        ReaderImageTools.renderInsetsForImage(address, fourSide, imageNumber: 1),
+        ReaderImageTools.renderInsetsForImage(
+          address,
+          fourSide,
+          imageNumber: 1,
+        ),
         isNull,
       );
       final oddPixel = ReaderImageTools.pixelCropForImage(

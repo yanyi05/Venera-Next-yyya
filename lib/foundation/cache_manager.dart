@@ -522,18 +522,18 @@ class CacheManager {
   }
 
   /// Summary of managed disposable cache only; never scans the download library.
-  Future<({int entries, int expired, int bytes})> summary() =>
-      _enqueue(() async {
-        final rows = _db.select(
-          'SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN expires < ? THEN 1 ELSE 0 END), 0) AS expired FROM cache',
-          [DateTime.now().millisecondsSinceEpoch],
-        );
-        return (
-          entries: rows.first['total'] as int,
-          expired: rows.first['expired'] as int,
-          bytes: _currentSize,
-        );
-      });
+  Future<({int entries, int expired, int bytes})>
+  summary() => _enqueue(() async {
+    final rows = _db.select(
+      'SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN expires < ? THEN 1 ELSE 0 END), 0) AS expired FROM cache',
+      [DateTime.now().millisecondsSinceEpoch],
+    );
+    return (
+      entries: rows.first['total'] as int,
+      expired: rows.first['expired'] as int,
+      bytes: _currentSize,
+    );
+  });
 
   String get managedDirectoryPath => _cachePath;
 

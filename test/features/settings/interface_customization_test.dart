@@ -64,10 +64,7 @@ void main() {
       'hiddenHome': ['later', 'sync'],
     };
     final layout = HomeLayout.read();
-    expect(layout.order.take(2), [
-      HomeModule.comicSources,
-      HomeModule.history,
-    ]);
+    expect(layout.order.take(2), [HomeModule.comicSources, HomeModule.history]);
     expect(layout.hidden, {HomeModule.readLater});
   });
 }

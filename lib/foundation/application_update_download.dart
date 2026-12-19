@@ -287,13 +287,17 @@ class ApplicationUpdateDownloader {
     final tag = url != null && url.pathSegments.length == 6
         ? url.pathSegments[4]
         : '';
-    final parsed = ApplicationReleaseAsset.fromJson({
-      'name': asset.name,
-      'state': 'uploaded',
-      'size': asset.size,
-      'browser_download_url': asset.downloadUrl,
-      'digest': 'sha256:${asset.sha256}',
-    }, tag, repository: repository);
+    final parsed = ApplicationReleaseAsset.fromJson(
+      {
+        'name': asset.name,
+        'state': 'uploaded',
+        'size': asset.size,
+        'browser_download_url': asset.downloadUrl,
+        'digest': 'sha256:${asset.sha256}',
+      },
+      tag,
+      repository: repository,
+    );
     if (parsed == null || parsed.version != asset.version || !asset.canVerify) {
       throw const FormatException('Missing or invalid verified release asset');
     }

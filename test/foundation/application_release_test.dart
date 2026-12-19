@@ -328,14 +328,15 @@ void main() {
       final paths = <String>[];
       final service = ApplicationUpdateService(
         currentVersion: () => '1.18.6',
-        createClient: () => Dio()
-          ..httpClientAdapter = UpdateTestAdapter((options) {
-            paths.add(options.uri.toString());
-            throw DioException(
-              requestOptions: options,
-              type: DioExceptionType.connectionError,
-            );
-          }),
+        createClient: () =>
+            Dio()
+              ..httpClientAdapter = UpdateTestAdapter((options) {
+                paths.add(options.uri.toString());
+                throw DioException(
+                  requestOptions: options,
+                  type: DioExceptionType.connectionError,
+                );
+              }),
       );
       await expectLater(
         service.checkRelease(),

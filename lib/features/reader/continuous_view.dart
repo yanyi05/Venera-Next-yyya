@@ -1181,7 +1181,8 @@ class ContinuousModeState extends State<ReaderContinuousView>
               data.crop,
               imageNumber: imageRef.position.imageNumber,
             ) ??
-            (data.vertical && data.borderCrop.mode == ReaderBorderCropMode.manual
+            (data.vertical &&
+                    data.borderCrop.mode == ReaderBorderCropMode.manual
                 ? data.borderCrop.insetsForPage(imageRef.position.imageNumber)
                 : null),
         onInit: (state) => imageStates.add(state),

@@ -369,7 +369,13 @@ class GalleryModeState extends State<ReaderGalleryView>
     if (_disposed || !mounted || configuration == null) return;
     final planned = _preloadPlan
         .pages(startPage, preCacheCount, totalPages)
-        .where((i) => i != startPage && i > 0 && i <= totalPages && !isChapterCommentsPage(i))
+        .where(
+          (i) =>
+              i != startPage &&
+              i > 0 &&
+              i <= totalPages &&
+              !isChapterCommentsPage(i),
+        )
         .toList();
     final inputs = (
       data.content,
@@ -616,7 +622,10 @@ class GalleryModeState extends State<ReaderGalleryView>
                     message: error.toString(),
                     retry: () {
                       _lastPrecache = null;
-                      _imagePrecache.replace(const [], ImageConfiguration.empty);
+                      _imagePrecache.replace(
+                        const [],
+                        ImageConfiguration.empty,
+                      );
                       _schedulePrecache(index);
                       retry();
                       reload?.call();
