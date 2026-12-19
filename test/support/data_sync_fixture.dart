@@ -17,6 +17,10 @@ class SyncTestFixture {
     DateTime Function()? now,
     Timer Function(Duration, void Function())? createTimer,
     DataSyncImportRecovery? importRecovery,
+    bool useV117WebDav = false,
+    bool reliableAutomaticSync = false,
+    Duration automaticIdleInterval = const Duration(seconds: 60),
+    bool coalesceAutomaticChecks = false,
   }) {
     final settings = <String, dynamic>{
       'webdav': ['https://example.com/dav', 'user', 'password'],
@@ -37,6 +41,10 @@ class SyncTestFixture {
       now: now,
       createTimer: createTimer,
       importRecovery: importRecovery,
+      useV117WebDav: useV117WebDav,
+      reliableAutomaticSync: reliableAutomaticSync,
+      automaticIdleInterval: automaticIdleInterval,
+      coalesceAutomaticChecks: coalesceAutomaticChecks,
     );
   }
 

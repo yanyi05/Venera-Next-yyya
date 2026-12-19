@@ -316,13 +316,22 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (widget.host.isClosing) return;
     if (state == AppLifecycleState.resumed) {
       SmartDownloadsRuntime.instance.start();
+      if (App.isIOS) _backgroundSync.start();
       BangumiService.instance.start();
-      _dataSync.checkForAutomaticSync();
+      _dataSync.checkForAutomaticSync(startup: true);
       _library.source.synchronizer.checkForAutomaticSync();
     }
     if (state == AppLifecycleState.paused) {
       SmartDownloadsRuntime.instance.stop();
-      if (App.isIOS) BangumiService.instance.stop();
+      if (App.isIOS) {
+        _backgroundSync.stop();
+        BangumiService.instance.stop();
+      }
+      unawaited(
+        _dataSync.onBackground().catchError((Object error, StackTrace stack) {
+          Log.error('Data Sync background', error, stack);
+        }),
+      );
     }
     if (!App.isMobile ||
         !GlobalPreferenceStore(

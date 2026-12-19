@@ -47,6 +47,7 @@ class DataSyncStatusSnapshot {
     this.phase,
     this.conflict,
     this.isConfigured = false,
+    this.hasPendingChanges = false,
     required this.isEnabled,
     required this.isUploading,
     required this.isDownloading,
@@ -56,6 +57,7 @@ class DataSyncStatusSnapshot {
 
   final bool isEnabled;
   final bool isConfigured;
+  final bool hasPendingChanges;
   final bool isUploading;
   final bool isDownloading;
   final int lastSyncTime;
@@ -94,6 +96,9 @@ class DataSyncController with ChangeNotifier {
     DateTime Function()? now,
     Timer Function(Duration, void Function())? createTimer,
     bool useV117WebDav = false,
+    bool reliableAutomaticSync = false,
+    Duration automaticIdleInterval = const Duration(seconds: 60),
+    bool coalesceAutomaticChecks = false,
   }) : _syncPreferences = preferences,
        _transferFactory = transfer,
        _saveSettings = saveSettings,
@@ -104,6 +109,9 @@ class DataSyncController with ChangeNotifier {
        _content = content,
        _ownership = ownership,
        _useV117WebDav = useV117WebDav,
+       _reliableAutomaticSync = reliableAutomaticSync,
+       _automaticIdleInterval = automaticIdleInterval,
+       _coalesceAutomaticChecks = coalesceAutomaticChecks,
        _clock = now ?? DateTime.now,
        _createTimer = createTimer ?? Timer.new;
 
@@ -119,6 +127,28 @@ class DataSyncController with ChangeNotifier {
   final DataSyncContent? _content;
   final DataSyncOwnership? _ownership;
   final bool _useV117WebDav;
+  final bool _reliableAutomaticSync;
+  final Duration _automaticIdleInterval;
+  final bool _coalesceAutomaticChecks;
+  int _automaticFailures = 0;
+  bool _changeScheduled = false;
+  bool _readingActive = false;
+
+  /// Stop background admission immediately. The reader releases this only after
+  /// its final progress save. An already-started atomic import is allowed to finish.
+  void setReadingActive(bool active) {
+    if (_disposed || _readingActive == active) return;
+    _readingActive = active;
+    if (active) {
+      _scheduleTimer?.cancel();
+      _scheduleTimer = null;
+      _changeScheduled = false;
+      _transferScope?.cancel();
+    } else {
+      _scheduleReliable(const Duration(seconds: 2), changed: hasPendingChanges);
+    }
+  }
+
   bool _ownershipReady = false;
   bool _ownershipReleased = false;
   bool _disposalDrained = false;
@@ -201,9 +231,16 @@ class DataSyncController with ChangeNotifier {
     _changeGeneration++;
     if (_phase == SyncPhase.current) _phase = null;
     if (!hasConfiguration) return;
+    if (_readingActive && _reliableAutomaticSync) {
+      // Progress itself is already durable in history.db. Startup captures it
+      // before any merge, even if the OS kills us before this flag is persisted.
+      _syncPreferences.pending = true;
+      return;
+    }
     if (!_tryOwnership()) return;
     if (!hasPendingChanges) {
       _syncPreferences.pending = true;
+      if (_reliableAutomaticSync) notifyListeners();
       unawaited(
         Future<void>.sync(_persistState).catchError((
           Object error,
@@ -225,6 +262,10 @@ class DataSyncController with ChangeNotifier {
       if (_useV117WebDav && _conflict != null) return;
       if (_content == null && !_useV117WebDav) {
         unawaited(uploadData());
+      } else if (_reliableAutomaticSync) {
+        if (!_changeScheduled && _activeTask == null) {
+          _scheduleReliable(const Duration(seconds: 10), changed: true);
+        }
       } else {
         checkForAutomaticSync(startup: true);
       }
@@ -239,6 +280,7 @@ class DataSyncController with ChangeNotifier {
   bool get hasConfiguration => _validateConfig()?.isValid == true;
 
   bool get hasPendingChanges => _syncPreferences.pending;
+  bool get mergesRecords => _reliableAutomaticSync;
 
   bool isCurrentConnection(List<String> config) {
     final active = _syncPreferences.configuration.connection;
@@ -266,6 +308,8 @@ class DataSyncController with ChangeNotifier {
   void checkForAutomaticSync({bool startup = false}) {
     _scheduleTimer?.cancel();
     _scheduleTimer = null;
+    _changeScheduled = false;
+    if (_readingActive) return;
     if (_hasRecovery && !_recoveryInitialized) {
       if (_started && !_disposed && !_exitHeld && !_automaticRecoveryWait) {
         _automaticRecoveryWait = true;
@@ -290,7 +334,20 @@ class DataSyncController with ChangeNotifier {
       return;
     }
     if (currentMode == DataSyncMode.realtime) {
-      if (!startup &&
+      if (_coalesceAutomaticChecks &&
+          _reliableAutomaticSync &&
+          !hasPendingChanges &&
+          _automaticFailures == 0 &&
+          _completion == null &&
+          _lastRealtimeCheck != null) {
+        final elapsed = _now.difference(_lastRealtimeCheck!);
+        if (!elapsed.isNegative && elapsed < _automaticIdleInterval) {
+          _scheduleReliable(_automaticIdleInterval - elapsed);
+          return;
+        }
+      }
+      if (!_reliableAutomaticSync &&
+          !startup &&
           _lastRealtimeCheck != null &&
           _now.difference(_lastRealtimeCheck!) < const Duration(minutes: 10)) {
         return;
@@ -305,7 +362,10 @@ class DataSyncController with ChangeNotifier {
       // A clock moved backwards must not delay syncing indefinitely.
       final elapsed = last == null ? interval : _now.difference(last);
       final remaining = interval - (elapsed.isNegative ? interval : elapsed);
-      if (remaining > Duration.zero) {
+      if (remaining > Duration.zero &&
+          !(startup &&
+              _reliableAutomaticSync &&
+              (hasPendingChanges || _automaticFailures > 0))) {
         _scheduleTimer = _createTimer(remaining, checkForAutomaticSync);
         return;
       }
@@ -332,6 +392,30 @@ class DataSyncController with ChangeNotifier {
     } else if (!_checkingContent) {
       unawaited(_checkAutomaticContent());
     }
+  }
+
+  void _scheduleReliable(Duration delay, {bool changed = false}) {
+    if (!_started ||
+        _disposed ||
+        _exitHeld ||
+        _configuring ||
+        _readingActive ||
+        !isEnabled) {
+      return;
+    }
+    _scheduleTimer?.cancel();
+    _changeScheduled = changed;
+    _scheduleTimer = _createTimer(delay, () {
+      _changeScheduled = false;
+      checkForAutomaticSync(startup: true);
+    });
+  }
+
+  /// Background delivery is best effort; durable local data is captured before
+  /// any remote merge on the next launch if the OS terminates this process.
+  Future<void> onBackground() async {
+    await flushPersistence();
+    if (_reliableAutomaticSync) checkForAutomaticSync(startup: true);
   }
 
   Future<void> _checkAutomaticContent() async {
@@ -562,7 +646,11 @@ class DataSyncController with ChangeNotifier {
         if (!_disposed) {
           _lastError = result.errorMessage;
           _lastRealtimeCheck = _now;
-          if (currentMode == DataSyncMode.scheduled) checkForAutomaticSync();
+          if (_reliableAutomaticSync) {
+            _scheduleReliable(const Duration(seconds: 10));
+          } else if (currentMode == DataSyncMode.scheduled) {
+            checkForAutomaticSync();
+          }
           notifyListeners();
         }
       }
@@ -684,6 +772,7 @@ class DataSyncController with ChangeNotifier {
     phase: _phase,
     conflict: _conflict,
     isConfigured: hasConfiguration,
+    hasPendingChanges: hasPendingChanges,
     isEnabled: isEnabled,
     isUploading: _isUploading,
     isDownloading: _isDownloading,
@@ -1204,6 +1293,9 @@ class DataSyncController with ChangeNotifier {
     if (_disposed) {
       return Future.value(const Res.error('Sync service is disposed'));
     }
+    if (_readingActive) {
+      return Future.value(const Res.error('Sync is paused while reading'));
+    }
     if (_recoveryGuard() case final failure?) {
       return Future.value(Res.failure(failure));
     }
@@ -1218,6 +1310,23 @@ class DataSyncController with ChangeNotifier {
         ).whenComplete(() {
           if (identical(_activeTask, activeTask)) {
             _activeTask = null;
+            if (_reliableAutomaticSync && _pendingTask == null) {
+              final delay = _lastError != null
+                  ? Duration(
+                      seconds: (5 * (1 << _automaticFailures.clamp(0, 6)))
+                          .clamp(5, 300),
+                    )
+                  : hasPendingChanges
+                  ? const Duration(seconds: 10)
+                  : currentMode == DataSyncMode.realtime
+                  ? _automaticIdleInterval
+                  : Duration(minutes: currentIntervalMinutes);
+              _scheduleReliable(
+                delay,
+                changed: hasPendingChanges || _lastError != null,
+              );
+              return;
+            }
             if (currentMode == DataSyncMode.scheduled && _pendingTask == null) {
               checkForAutomaticSync();
             } else if (_started &&
@@ -1393,7 +1502,10 @@ class DataSyncController with ChangeNotifier {
         final result = task == _DataSyncTask.upload
             ? await _uploadNow()
             : await _downloadNow(force: force);
-        if (result.error) return result;
+        if (result.error) {
+          if (_reliableAutomaticSync) _automaticFailures++;
+          return result;
+        }
       } else {
         final transfer = _dataTransfer as V117WebDavDataSyncTransfer;
         final snapshot = await transfer.synchronize(
@@ -1426,9 +1538,11 @@ class DataSyncController with ChangeNotifier {
       }
       if (hasConfiguration &&
           generation == _changeGeneration &&
-          _lastCommitState == DataSyncCommitState.applied) {
+          (_reliableAutomaticSync ||
+              _lastCommitState == DataSyncCommitState.applied)) {
         _syncPreferences.pending = false;
       }
+      if (_reliableAutomaticSync) _automaticFailures = 0;
       if (saveConfiguration) {
         await _persistConfiguration();
       } else if (hasConfiguration && !_configuring && !_disposed) {
@@ -1440,6 +1554,7 @@ class DataSyncController with ChangeNotifier {
       _phase = null;
       _captureTransferFailure(error);
       if (error is SyncConflict) _conflict = error;
+      if (_reliableAutomaticSync) _automaticFailures++;
       Log.error(_taskLogTag(task), error, stack);
       final result = Res<bool>.fromException(error, stack);
       _lastError = result.errorMessage;
@@ -1714,6 +1829,7 @@ class DataSyncController with ChangeNotifier {
   }
 
   Future<Res<bool>> _uploadNow() async {
+    if (_readingActive) return const Res.error('Sync is paused while reading');
     var config = _validateConfig();
     if (config == null) {
       _lastError = 'Invalid WebDAV configuration';
@@ -1725,12 +1841,22 @@ class DataSyncController with ChangeNotifier {
     final scope = RequestScope();
     _transferScope = scope;
     try {
-      await _dataTransfer.upload(
-        config,
-        excludeFields: _syncPreferences.configuration.excludedFields.isNotEmpty,
-        scope: scope,
-        syncOperationId: _ownedOperation?.id,
-      );
+      final transfer = _dataTransfer;
+      if (transfer is MergingDataSyncTransfer) {
+        await transfer.uploadMerged(
+          config,
+          scope: scope,
+          publishImported: _publishImported,
+        );
+      } else {
+        await transfer.upload(
+          config,
+          excludeFields:
+              _syncPreferences.configuration.excludedFields.isNotEmpty,
+          scope: scope,
+          syncOperationId: _ownedOperation?.id,
+        );
+      }
       _lastCommitState = DataSyncCommitState.applied;
       Log.info("Upload Data", "Data uploaded successfully");
       return const Res(true);
@@ -1746,6 +1872,7 @@ class DataSyncController with ChangeNotifier {
   }
 
   Future<Res<bool>> _downloadNow({bool force = false}) async {
+    if (_readingActive) return const Res.error('Sync is paused while reading');
     var config = _validateConfig();
     if (config == null) {
       _lastError = 'Invalid WebDAV configuration';

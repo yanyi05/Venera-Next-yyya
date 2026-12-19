@@ -1,5 +1,7 @@
 {
   "zh_CN": {
+    "Local changes saved; waiting to sync": "本地改动已保存，等待同步",
+    "Records from both devices are merged. Use the same app version on every device.": "同步会合并两端记录。请在所有设备上使用相同版本的应用。",
     "Download next 10 chapters": "下载阅读位置之后的 10 章",
     "Read a chapter first, or select chapters manually.": "请先阅读一章，或手动选择章节。",
     "No remaining chapters to download in the next 10.": "后续 10 章均已下载，或已到最后一章。",
@@ -1241,6 +1243,8 @@
     "Nicknames: @count": "共 @count 个昵称"
   },
   "zh_TW": {
+    "Local changes saved; waiting to sync": "本機變更已儲存，等待同步",
+    "Records from both devices are merged. Use the same app version on every device.": "同步會合併兩端紀錄。請在所有裝置上使用相同版本的應用程式。",
     "Download next 10 chapters": "下載閱讀位置之後的 10 章",
     "Read a chapter first, or select chapters manually.": "請先閱讀一章，或手動選擇章節。",
     "No remaining chapters to download in the next 10.": "後續 10 章均已下載，或已到最後一章。",
@@ -2482,6 +2486,8 @@
     "Nicknames: @count": "共 @count 個暱稱"
   },
   "de_DE": {
+    "Local changes saved; waiting to sync": "Lokale Änderungen gespeichert; warten auf Synchronisierung",
+    "Records from both devices are merged. Use the same app version on every device.": "Datensätze beider Geräte werden zusammengeführt. Verwende auf jedem Gerät dieselbe App-Version.",
     "Download next 10 chapters": "Nächste 10 Kapitel herunterladen",
     "Read a chapter first, or select chapters manually.": "Lies zuerst ein Kapitel oder wähle Kapitel manuell aus.",
     "No remaining chapters to download in the next 10.": "Keine weiteren Kapitel in den nächsten 10 herunterzuladen.",
@@ -3723,6 +3729,8 @@
     "Nicknames: @count": "@count Nicknames"
   },
   "ja_JP": {
+    "Local changes saved; waiting to sync": "ローカルの変更を保存しました。同期を待機中",
+    "Records from both devices are merged. Use the same app version on every device.": "両端末の記録を統合します。すべての端末で同じアプリバージョンを使用してください。",
     "Download next 10 chapters": "現在の読書位置の次の10話をダウンロード",
     "Read a chapter first, or select chapters manually.": "先に1話読むか、手動で章を選択してください。",
     "No remaining chapters to download in the next 10.": "次の10話に未ダウンロードの章はありません。",
