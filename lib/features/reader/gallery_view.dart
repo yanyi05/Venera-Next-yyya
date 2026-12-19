@@ -1,4 +1,5 @@
 import 'reader_image_masks.dart';
+import 'reader_image_banner_crops.dart';
 import 'package:venera_next/components/loading.dart';
 import 'resource_budget.dart';
 import 'reader_image_tools.dart';
@@ -98,29 +99,33 @@ class GalleryModeState extends State<ReaderGalleryView>
 
   // Preserve the legacy gallery contract: image processing receives the current
   // display page, including for prefetch, rather than the source image index.
-  ReaderImageProvider _imageProvider(String key, {int? imageNumber}) =>
-      ReaderImageProvider(
-        key,
-        data.sourceKey,
-        data.comicId,
-        data.chapterId,
-        page,
-        reloadRevision:
-            data.imageRevisions['$key@${data.sourceKey}@${data.comicId}@${data.chapterId}'] ??
-            data.imageRefreshRevision,
-        crop: ReaderImageTools.pixelCropForImage(
-          ReaderImageAddress(
-            imageKey: key,
-            sourceKey: data.sourceKey,
-            comicId: data.comicId,
-            chapterId: data.chapterId,
-          ),
-          data.crop,
-          imageNumber: imageNumber ?? page,
-        ),
-        diagnostics: widget.imageWork.diagnostics,
-        decodePixelBudget: data.decodePixelBudget,
-      );
+  ReaderImageProvider _imageProvider(String key, {int? imageNumber}) {
+    final address = ReaderImageAddress(
+      imageKey: key,
+      sourceKey: data.sourceKey,
+      comicId: data.comicId,
+      chapterId: data.chapterId,
+    );
+    return ReaderImageProvider(
+      key,
+      data.sourceKey,
+      data.comicId,
+      data.chapterId,
+      page,
+      reloadRevision:
+          data.imageRevisions['$key@${data.sourceKey}@${data.comicId}@${data.chapterId}'] ??
+          data.imageRefreshRevision,
+      crop: ReaderImageTools.pixelCropForImage(
+        address,
+        data.crop,
+        imageNumber: imageNumber ?? page,
+      ),
+      bannerCropRevision: ReaderImageBannerCrops.revision(address),
+      skipBannerCrop: ReaderImageMasks.read(address).isNotEmpty,
+      diagnostics: widget.imageWork.diagnostics,
+      decodePixelBudget: data.decodePixelBudget,
+    );
+  }
 
   ReaderDisplayImageProvider _displayImage(String key, {int? imageNumber}) =>
       ReaderDisplayImageProvider(

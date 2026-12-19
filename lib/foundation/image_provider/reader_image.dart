@@ -1,11 +1,15 @@
+import '../cache_manager.dart';
+import '../image_band_transform.dart';
 import '../image_crop.dart';
+import '../reader_image_address.dart';
+import '../reader_image_crops.dart';
 import 'package:venera_next/foundation/operation_failure.dart';
 import 'package:venera_next/foundation/missing_download_page.dart';
 import 'package:venera_next/foundation/translations.dart';
 import 'package:venera_next/foundation/global_preference_store.dart';
 import 'package:venera_next/foundation/application_preferences.dart';
-import 'dart:async' show Future;
-import 'dart:ui' show TargetImageSize;
+import 'dart:async' show Future, StreamController;
+import 'dart:ui' show Rect, TargetImageSize;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_next/foundation/file_system.dart';
@@ -27,6 +31,8 @@ class ReaderImageProvider extends BaseImageProvider<ReaderImageProvider> {
     this.page, {
     this.enableResize = false,
     this.crop = const ReaderCrop(),
+    this.bannerCropRevision = 0,
+    this.skipBannerCrop = false,
     this.reloadRevision = 0,
     this.diagnostics,
     this.decodePixelBudget,
@@ -42,6 +48,8 @@ class ReaderImageProvider extends BaseImageProvider<ReaderImageProvider> {
 
   final int page;
   final int reloadRevision;
+  final int bannerCropRevision;
+  final bool skipBannerCrop;
   final ReaderCrop crop;
 
   @override
@@ -67,6 +75,14 @@ class ReaderImageProvider extends BaseImageProvider<ReaderImageProvider> {
       !imageKey.startsWith('file://') &&
       !imageKey.startsWith(missingDownloadPagePrefix);
 
+  Future<Uint8List?> _readOriginal(ReaderImageAddress address) async {
+    final cache = CacheManager();
+    final file =
+        await cache.findUnmodifiedCache(address.cacheKey) ??
+        await cache.findCache('${address.cacheKey}@original');
+    return file?.readAsBytes();
+  }
+
   @override
   Future<Uint8List> load(chunkEvents, checkStop) async {
     checkStop();
@@ -75,7 +91,17 @@ class ReaderImageProvider extends BaseImageProvider<ReaderImageProvider> {
         'This page is missing. Retry missing pages in Downloads.'.tl,
       );
     }
+    final address = ReaderImageAddress(
+      imageKey: imageKey,
+      sourceKey: sourceKey,
+      comicId: cid,
+      chapterId: eid,
+    );
+    final manualBands = skipBannerCrop
+        ? const <Rect>[]
+        : ReaderImageBannerCrops.readBands(address);
     Uint8List? imageBytes;
+    var originalAlreadyLoaded = false;
     final readDiagnostic = diagnostics?.beginImageSpan(
       hashCode,
       imageKey.startsWith('file://')
@@ -99,7 +125,12 @@ class ReaderImageProvider extends BaseImageProvider<ReaderImageProvider> {
           throw FileSystemException('File not found', file.path);
         }
       } else {
-        imageBytes = await readImageStream(
+        if (manualBands != null) {
+          imageBytes = await _readOriginal(address);
+          originalAlreadyLoaded = imageBytes != null;
+          checkStop();
+        }
+        imageBytes ??= await readImageStream(
           ImageDownloader.loadComicImage(imageKey, sourceKey, cid, eid),
           cancelSignal: BaseImageProvider.cancelSignalOf(checkStop),
           checkStop: checkStop,
@@ -111,8 +142,18 @@ class ReaderImageProvider extends BaseImageProvider<ReaderImageProvider> {
           ),
         );
       }
+      if (manualBands != null &&
+          !imageKey.startsWith('file://') &&
+          !originalAlreadyLoaded) {
+        imageBytes = await _readOriginal(address);
+        checkStop();
+      }
       if (imageBytes == null) {
-        throw OperationFailure.message("Error: Empty response body.");
+        throw OperationFailure.message(
+          manualBands == null
+              ? "Error: Empty response body."
+              : "Original image unavailable. Reload image from source.",
+        );
       }
       checkStop();
       readDiagnostic?.finish(bytes: imageBytes.length);
@@ -120,9 +161,14 @@ class ReaderImageProvider extends BaseImageProvider<ReaderImageProvider> {
       readDiagnostic?.finish(success: false);
       rethrow;
     }
-    if (GlobalPreferenceStore(
-      appdata.settings,
-    ).read(ImageProcessingPreferences.enabled)) {
+    if (manualBands != null && manualBands.isNotEmpty) {
+      imageBytes = await cachedCropImageBannerBands(imageBytes, manualBands);
+      checkStop();
+    }
+    if (manualBands == null &&
+        GlobalPreferenceStore(
+          appdata.settings,
+        ).read(ImageProcessingPreferences.enabled)) {
       var script = GlobalPreferenceStore(
         appdata.settings,
       ).read(ImageProcessingPreferences.script);
@@ -162,5 +208,5 @@ class ReaderImageProvider extends BaseImageProvider<ReaderImageProvider> {
 
   @override
   String get key =>
-      "$imageKey@$sourceKey@$cid@$eid@$enableResize${reloadRevision == 0 ? '' : '@reload:$reloadRevision'}${crop.enabled ? '@crop:${crop.cacheKey}' : ''}${decodePixelBudget == null ? '' : '@tv:$decodePixelBudget'}";
+      "$imageKey@$sourceKey@$cid@$eid@$enableResize${reloadRevision == 0 ? '' : '@reload:$reloadRevision'}${bannerCropRevision == 0 ? '' : '@bands:$bannerCropRevision'}${skipBannerCrop ? '@nomaskcrop' : ''}${crop.enabled ? '@crop:${crop.cacheKey}' : ''}${decodePixelBudget == null ? '' : '@tv:$decodePixelBudget'}";
 }

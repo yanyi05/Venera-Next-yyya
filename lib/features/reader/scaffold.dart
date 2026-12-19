@@ -48,6 +48,8 @@ import 'package:venera_next/features/reader/image_position.dart';
 import 'package:venera_next/features/reader/image_read.dart';
 import 'package:venera_next/features/reader/reader_image_masks.dart';
 import 'package:venera_next/features/reader/reader_image_mask_editor.dart';
+import 'package:venera_next/features/reader/reader_image_banner_crops.dart';
+import 'package:venera_next/features/reader/reader_image_banner_crop_editor.dart';
 import 'package:venera_next/foundation/log.dart';
 import 'package:venera_next/foundation/reader_settings.dart' as preferences;
 import 'package:venera_next/foundation/reader_menu_lock.dart';
@@ -75,6 +77,7 @@ class ReaderScaffold extends StatefulWidget {
     required this.createImageFavorite,
     required this.createImageExport,
     this.revalidateImage,
+    this.refreshImageProcessing,
     this.onImageToolsChanged,
     required this.createSettings,
     required this.createChapterComments,
@@ -109,6 +112,7 @@ class ReaderScaffold extends StatefulWidget {
   final ReaderImageFavoriteRequest? Function() createImageFavorite;
   final ReaderImageExportRequest? Function() createImageExport;
   final Future<void> Function(ReaderImageAddress address)? revalidateImage;
+  final void Function(ReaderImageAddress address)? refreshImageProcessing;
   final VoidCallback? onImageToolsChanged;
   final ReaderSettingsRequest? Function() createSettings;
   final ReaderChapterCommentsRequest? Function() createChapterComments;
@@ -642,6 +646,46 @@ class ReaderScaffoldState extends State<ReaderScaffold> {
     }
   }
 
+  Future<void> editImageBannerCrop() async {
+    final address = await _pickImageAddress();
+    if (!mounted || address == null) return;
+    try {
+      final bytes = await readReaderImageBytes(address, original: true);
+      if (!mounted) return;
+      if (bytes == null) {
+        showToast(
+          message: 'Original image unavailable. Reload image from source.',
+          context: context,
+        );
+        return;
+      }
+      final result = await showDialog<ReaderImageBannerCropEdit>(
+        context: context,
+        builder: (_) => ReaderImageBannerCropEditor(
+          bytes: bytes,
+          initialBands: ReaderImageBannerCrops.readBands(address),
+        ),
+      );
+      if (!mounted || result == null) return;
+      await ReaderImageBannerCrops.writeBands(address, result.bands);
+      if (mounted) {
+        widget.refreshImageProcessing?.call(address);
+        showToast(
+          message: result.bands == null
+              ? '已恢复使用源处理'
+              : result.bands!.isEmpty
+              ? '已恢复原图'
+              : '已保存横带裁切',
+          context: context,
+          seconds: 1,
+        );
+      }
+    } catch (error, stack) {
+      Log.error('Reader image banner crop', error, stack);
+      if (mounted) showToast(message: error.toString(), context: context);
+    }
+  }
+
   Future<void> editCrop() async {
     final result = await showDialog<ReaderCrop>(
       context: context,
@@ -826,6 +870,7 @@ class ReaderScaffoldState extends State<ReaderScaffold> {
         onSaveAs: saveCurrentImageAs,
         onShare: share,
         onCropImage: editCrop,
+        onEditImageBannerCrop: editImageBannerCrop,
         onImageText: _imageTextAvailable && !_readingText ? openImageText : null,
         onEditImageMask: editImageMask,
         onRevalidateImage: _refreshingImage || widget.revalidateImage == null

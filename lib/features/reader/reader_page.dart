@@ -1,5 +1,7 @@
 import 'resource_budget.dart';
 import 'reader_image_tools.dart';
+import 'reader_image_masks.dart';
+import 'reader_image_banner_crops.dart';
 import 'image_refresh.dart';
 import 'package:venera_next/features/history/history_scope.dart';
 import 'package:venera_next/features/favorites/favorites_scope.dart';
@@ -168,6 +170,19 @@ class ReaderState extends State<Reader>
     if (mounted && !_stateDisposed) _imageRefreshChanges.value++;
   }
 
+  void refreshReaderImageProcessing(ReaderImageAddress address) {
+    if (!mounted ||
+        _stateDisposed ||
+        address.comicId != cid ||
+        address.sourceKey != type.sourceKey) {
+      return;
+    }
+    ReaderImageBannerCrops.invalidate(address);
+    _imageRevisions[address.cacheKey] =
+        (_imageRevisions[address.cacheKey] ?? 0) + 1;
+    _imageRefreshChanges.value++;
+  }
+
   Future<void> revalidateReaderImage(ReaderImageAddress address) async {
     if (!mounted ||
         _stateDisposed ||
@@ -178,7 +193,11 @@ class ReaderState extends State<Reader>
     final task = imageWork.start();
     if (task == null) throw const ImageWorkTaskCancelled();
     try {
-      await task.read(() => CacheManager().delete(address.cacheKey));
+      await task.read(() async {
+        final cache = CacheManager();
+        await cache.delete(address.cacheKey);
+        await cache.delete('${address.cacheKey}@original');
+      });
       if (!mounted || _stateDisposed) return;
       final revision = (_imageRevisions[address.cacheKey] ?? 0) + 1;
       _imageRevisions[address.cacheKey] = revision;
@@ -197,6 +216,8 @@ class ReaderState extends State<Reader>
             : 1,
         enableResize: !mode.isGallery,
         reloadRevision: revision,
+        bannerCropRevision: ReaderImageBannerCrops.revision(address),
+        skipBannerCrop: ReaderImageMasks.read(address).isNotEmpty,
         crop: ReaderImageTools.pixelCropForImage(
           address,
           ReaderImageTools.crop(cid, address.sourceKey),

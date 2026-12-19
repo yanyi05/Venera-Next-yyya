@@ -1,3 +1,5 @@
+import 'reader_image_masks.dart';
+import 'reader_image_banner_crops.dart';
 import 'resource_budget.dart';
 import 'reader_image_tools.dart';
 import 'dart:async';
@@ -1116,6 +1118,8 @@ class ContinuousModeState extends State<ReaderContinuousView>
         data.crop,
         imageNumber: imageRef.position.imageNumber,
       ),
+      bannerCropRevision: ReaderImageBannerCrops.revision(address),
+      skipBannerCrop: ReaderImageMasks.read(address).isNotEmpty,
       diagnostics: widget.imageWork.diagnostics,
       decodePixelBudget: data.decodePixelBudget,
     );

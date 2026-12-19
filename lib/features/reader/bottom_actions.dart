@@ -38,6 +38,7 @@ List<Widget> buildReaderBottomActions(
   VoidCallback? onSaveAs,
   required VoidCallback onShare,
   VoidCallback? onCropImage,
+  VoidCallback? onEditImageBannerCrop,
   VoidCallback? onImageText,
   VoidCallback? onEditImageMask,
   VoidCallback? onRevalidateImage,
@@ -155,6 +156,15 @@ List<Widget> buildReaderBottomActions(
         tooltip: '白边裁剪',
         icon: const Icon(Icons.crop),
         onPressed: onCropImage,
+      ),
+    if (onEditImageBannerCrop != null)
+      Tooltip(
+        message: '移除图片横向区域',
+        child: IconButton(
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          icon: const Icon(Icons.content_cut),
+          onPressed: onEditImageBannerCrop,
+        ),
       ),
     if (onImageText != null)
       IconButton(

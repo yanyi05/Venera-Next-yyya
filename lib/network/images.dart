@@ -10,6 +10,9 @@ import 'package:flutter_qjs/flutter_qjs.dart';
 import 'package:venera_next/foundation/cache_manager.dart';
 import 'package:venera_next/foundation/cover_cache_record.dart';
 import 'package:venera_next/foundation/consts.dart';
+import 'dart:ui' show Rect;
+import 'package:venera_next/foundation/image_band_transform.dart';
+import 'package:venera_next/foundation/image_crop_bands.dart';
 import 'package:venera_next/foundation/image_processing.dart';
 
 import 'app_dio.dart';
@@ -704,14 +707,20 @@ abstract class ImageDownloader {
             if (expectedBytes == -1) {
               expectedBytes = null;
             }
-            final buffer = BytesBuilder();
+            final buffer = BytesBuilder(copy: false);
+            final progressClock = Stopwatch()..start();
+            var lastProgressMillis = -100;
             await for (var data in stream) {
               scope?.check();
               buffer.add(data);
-              yield ImageDownloadProgress(
-                currentBytes: buffer.length,
-                totalBytes: expectedBytes,
-              );
+              final nowMillis = progressClock.elapsedMilliseconds;
+              if (nowMillis - lastProgressMillis >= 100) {
+                lastProgressMillis = nowMillis;
+                yield ImageDownloadProgress(
+                  currentBytes: buffer.length,
+                  totalBytes: expectedBytes,
+                );
+              }
             }
 
             var data = buffer.takeBytes();
@@ -726,6 +735,20 @@ abstract class ImageDownloader {
                   : Uint8List.fromList(response);
             }
 
+            // Preserve source bytes after transport decoding, before visual edits.
+            scope?.check();
+            final hasVisualEdits =
+                configs['modifyImage'] != null || configs['cropBands'] != null;
+            if (hasVisualEdits) {
+              await CacheManager().writeComicCache(
+                '$cacheKey@original',
+                data,
+                sourceKey: sourceKey,
+                comicId: cid,
+                unmodified: true,
+              );
+            }
+            scope?.check();
             if (configs['modifyImage'] != null) {
               var newData = await modifyImageWithScript(
                 data,
@@ -734,12 +757,21 @@ abstract class ImageDownloader {
               data = newData;
             }
 
+            final bands = configs['cropBands'];
+            if (bands != null) {
+              final normalized = normalizeImageCropBands(bands);
+              data = await cropImageBannerBands(data, [
+                for (final b in normalized)
+                  Rect.fromLTRB(0, b.top, 1, b.bottom),
+              ]);
+            }
             scope?.check();
             await CacheManager().writeComicCache(
               cacheKey,
               data,
               sourceKey: sourceKey,
               comicId: cid,
+              unmodified: !hasVisualEdits,
             );
             scope?.check();
             yield ImageDownloadProgress(

@@ -79,6 +79,7 @@ class ReaderShellHost extends StatelessWidget {
       createImageFavorite: reader.createImageFavoriteRequest,
       createImageExport: reader.createImageExportRequest,
       revalidateImage: reader.revalidateReaderImage,
+      refreshImageProcessing: reader.refreshReaderImageProcessing,
       onImageToolsChanged: reader.refreshImageTools,
       createSettings: reader.createSettingsRequest,
       createChapterComments: reader.createChapterCommentsRequest,

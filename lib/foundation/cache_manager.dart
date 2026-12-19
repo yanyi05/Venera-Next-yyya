@@ -76,9 +76,19 @@ class CacheManager {
         dir TEXT NOT NULL,
         name TEXT NOT NULL,
         expires INTEGER NOT NULL,
-        type TEXT
+        type TEXT,
+        raw INTEGER NOT NULL DEFAULT 0
       )
       ''');
+      final columns = database
+          .select('PRAGMA table_info(cache)')
+          .map((row) => row['name'])
+          .toSet();
+      if (!columns.contains('raw')) {
+        database.execute(
+          'ALTER TABLE cache ADD COLUMN raw INTEGER NOT NULL DEFAULT 0',
+        );
+      }
       database.execute('''
         CREATE TABLE IF NOT EXISTS cover_validation (
           identity TEXT PRIMARY KEY NOT NULL,
@@ -143,24 +153,57 @@ class CacheManager {
     List<int> data, {
     required String? sourceKey,
     required String comicId,
+    bool unmodified = false,
   }) {
-    final bytes = List<int>.of(data);
+    final bytes = Uint8List.fromList(data);
     return _enqueue(
-      () => _writeCache(
+      () => _writeCacheEntry(
         key,
         bytes,
         7 * 24 * 60 * 60 * 1000,
         jsonEncode([sourceKey ?? 'local', comicId]),
+        raw: unmodified,
       ),
     );
   }
+
+  /// Raw bytes can serve as both display and restorable original without
+  /// duplicate files. Processed legacy entries never receive this marker.
+  Future<void> writeUnmodifiedCache(String key, Uint8List bytes) {
+    final owned = Uint8List.fromList(bytes);
+    return _enqueue(
+      () => _writeCacheEntry(
+        key,
+        owned,
+        7 * 24 * 60 * 60 * 1000,
+        'raw-image',
+        raw: true,
+      ),
+    );
+  }
+
+  Future<File?> findUnmodifiedCache(String key) => _enqueue(() async {
+    final rows = _db.select('SELECT type, raw FROM cache WHERE key = ?', [key]);
+    if (rows.isEmpty) return null;
+    final row = rows.first;
+    if (row['raw'] != 1 && row['type'] != 'raw-image') return null;
+    return _findCache(key);
+  });
 
   Future<void> _writeCache(
     String key,
     List<int> data, [
     int duration = 7 * 24 * 60 * 60 * 1000,
     String? group,
-  ]) async {
+  ]) => _writeCacheEntry(key, data, duration, group, raw: false);
+
+  Future<void> _writeCacheEntry(
+    String key,
+    List<int> data,
+    int duration,
+    String? group, {
+    bool raw = false,
+  }) async {
     await _delete(key);
     _directoryIndex = (_directoryIndex + 1) % 100;
     final dir = _directoryIndex;
@@ -171,9 +214,9 @@ class CacheManager {
     var expires = DateTime.now().millisecondsSinceEpoch + duration;
     _db.execute(
       '''
-      INSERT OR REPLACE INTO cache (key, dir, name, expires, type) VALUES (?, ?, ?, ?, ?)
+      INSERT OR REPLACE INTO cache (key, dir, name, expires, type, raw) VALUES (?, ?, ?, ?, ?, ?)
     ''',
-      [key, dir.toString(), name, expires, group],
+      [key, dir.toString(), name, expires, group, raw ? 1 : 0],
     );
     _currentSize += data.length;
     if (_currentSize > _limitSize) await _checkCache();
