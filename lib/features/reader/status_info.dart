@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:venera_next/components/window_frame.dart';
 import 'package:venera_next/components/window_selection_task.dart';
+import 'package:venera_next/foundation/app.dart';
 import 'package:venera_next/foundation/context.dart';
 import 'package:venera_next/foundation/selection_operation.dart';
 
@@ -56,6 +57,7 @@ class _ReaderStatusInfoState extends State<ReaderStatusInfo> {
     final owner = _owner = _StatusOwner(
       context,
       ReaderStatusPolling(
+        alignToMinute: App.isIOS,
         readBattery: widget.readBattery ?? _platformBatteryReader(),
         now: widget.now ?? DateTime.now,
         onChanged: () {

@@ -105,28 +105,45 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
 
   static const int maxImagePixel = 2560 * 1440;
 
+  /// Reader pages also cap extreme aspect ratios; thumbnails keep their policy.
+  bool get resizeExtremeAspectRatios => false;
+
+  @visibleForTesting
+  TargetImageSize debugTargetSize(int width, int height) =>
+      targetSizeForImage(width, height);
+
   @protected
   TargetImageSize targetSizeForImage(int width, int height) => enableResize
-      ? _getTargetSize(width, height)
+      ? _getTargetSize(
+          width,
+          height,
+          resizeExtremeAspectRatios: resizeExtremeAspectRatios,
+        )
       : TargetImageSize(width: width, height: height);
 
-  static TargetImageSize _getTargetSize(int width, int height) {
+  static TargetImageSize _getTargetSize(
+    int width,
+    int height, {
+    bool resizeExtremeAspectRatios = false,
+  }) {
     // ignore invalid size
     if (width <= 0 || height <= 0) {
       return TargetImageSize(width: width, height: height);
     }
     // ignore too wide or too tall image
     final imageRatio = width / height;
-    if (imageRatio > 2 || imageRatio < 0.5) {
+    if (!resizeExtremeAspectRatios && (imageRatio > 2 || imageRatio < 0.5)) {
       return TargetImageSize(width: width, height: height);
     }
     // resize if too large
     if (width * height > maxImagePixel) {
       final ratio = sqrt(maxImagePixel / (width * height));
-      return TargetImageSize(
-        width: (width * ratio).round(),
-        height: (height * ratio).round(),
+      final targetWidth = max(1, min(maxImagePixel, (width * ratio).floor()));
+      final targetHeight = max(
+        1,
+        min(maxImagePixel ~/ targetWidth, (height * ratio).floor()),
       );
+      return TargetImageSize(width: targetWidth, height: targetHeight);
     }
     return TargetImageSize(width: width, height: height);
   }

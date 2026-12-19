@@ -23,19 +23,40 @@ class ReaderImageCachePolicy {
   final void Function(Object, StackTrace) onError;
   final void Function(int availableBytes, int limit)? onConfigured;
   final int? Function()? maximumBytes;
+  bool _memoryPressure = false;
   var _generation = 0;
   var _disposed = false;
+
+  int _pressureLimit(int candidate) {
+    final ceiling = maximumBytes?.call();
+    final pressure = defaultLimit ~/ 2;
+    final cap = ceiling != null && ceiling < pressure ? ceiling : pressure;
+    return candidate.clamp(1, cap);
+  }
+
+  /// Keep a reduced budget for this reading session, including late queries.
+  void reduceForMemoryPressure() {
+    if (_disposed) return;
+    _memoryPressure = true;
+    ++_generation;
+    setLimit(_pressureLimit(defaultLimit ~/ 2));
+  }
 
   Future<void> configure() async {
     if (_disposed) return;
     final generation = ++_generation;
     try {
       final ceiling = maximumBytes?.call();
-      if (ceiling != null) setLimit(ceiling);
+      if (_memoryPressure) {
+        setLimit(_pressureLimit(defaultLimit ~/ 2));
+      } else if (ceiling != null) {
+        setLimit(ceiling);
+      }
       final memory = await readAvailableMemory();
       if (_disposed || generation != _generation || memory == null) return;
       final detected = limitForMemory(memory);
-      final limit = ceiling != null && ceiling < detected ? ceiling : detected;
+      final capped = ceiling != null && ceiling < detected ? ceiling : detected;
+      final limit = _memoryPressure ? _pressureLimit(capped) : capped;
       setLimit(limit);
       onConfigured?.call(memory, limit);
     } catch (error, stack) {

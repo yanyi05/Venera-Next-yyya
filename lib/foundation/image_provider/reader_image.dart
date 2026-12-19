@@ -3,6 +3,7 @@ import '../image_band_transform.dart';
 import '../image_crop.dart';
 import '../reader_image_address.dart';
 import '../reader_image_crops.dart';
+import '../reading_activity.dart';
 import 'package:venera_next/foundation/operation_failure.dart';
 import 'package:venera_next/foundation/missing_download_page.dart';
 import 'package:venera_next/foundation/translations.dart';
@@ -54,6 +55,8 @@ class ReaderImageProvider extends BaseImageProvider<ReaderImageProvider> {
 
   @override
   final bool enableResize;
+  @override
+  bool get resizeExtremeAspectRatios => true;
   final int? decodePixelBudget;
 
   @override
@@ -85,6 +88,20 @@ class ReaderImageProvider extends BaseImageProvider<ReaderImageProvider> {
 
   @override
   Future<Uint8List> load(chunkEvents, checkStop) async {
+    final release = ReadingActivity.instance.isReading
+        ? ReaderImagePriority.instance.enter()
+        : null;
+    try {
+      return await _loadForReader(chunkEvents, checkStop);
+    } finally {
+      release?.call();
+    }
+  }
+
+  Future<Uint8List> _loadForReader(
+    StreamController<ImageChunkEvent> chunkEvents,
+    void Function() checkStop,
+  ) async {
     checkStop();
     if (imageKey.startsWith(missingDownloadPagePrefix)) {
       throw FileSystemException(

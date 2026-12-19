@@ -30,6 +30,8 @@ import 'package:venera_next/features/reader/reader_session.dart';
 import 'package:venera_next/foundation/image_work.dart';
 import 'package:venera_next/foundation/image_provider/reader_image.dart';
 import 'package:venera_next/foundation/reader_diagnostics.dart';
+import 'package:venera_next/foundation/reading_activity.dart';
+import 'package:venera_next/foundation/reading_energy.dart';
 import 'package:venera_next/foundation/global_preference_store.dart';
 import 'package:venera_next/foundation/application_preferences.dart';
 import 'diagnostics_dialog.dart';
@@ -150,6 +152,8 @@ class Reader extends StatefulWidget {
 
 class ReaderState extends State<Reader>
     with ReaderImagePerPageHandler, WidgetsBindingObserver {
+  VoidCallback? _releaseSyncReading;
+  Future<void> Function()? _releaseEnergyMonitor;
   final readerDiagnostics = ReaderDiagnostics();
   late final resourceBudget = ReaderResourceBudget(mobile: App.isMobile)
     ..addListener(setImageCacheSize);
@@ -1219,7 +1223,10 @@ class ReaderState extends State<Reader>
         onError: (Object error, StackTrace stack) {
           Log.error('Reader', 'Failed to close reading session: $error', stack);
         },
-      ),
+      ).whenComplete(() {
+        _releaseSyncReading?.call();
+        _releaseSyncReading = null;
+      }),
     );
     return closing;
   }
@@ -1573,6 +1580,10 @@ class ReaderState extends State<Reader>
 
   @override
   void initState() {
+    _releaseSyncReading = ReadingActivity.instance.enter();
+    if (App.isIOS) {
+      _releaseEnergyMonitor = ReadingEnergyMonitor.platform.acquire();
+    }
     page = widget.initialPage ?? 1;
     if (page < 1) {
       page = 1;
@@ -2103,6 +2114,8 @@ class ReaderState extends State<Reader>
   @override
   void dispose() {
     _stateDisposed = true;
+    unawaited(_releaseEnergyMonitor?.call());
+    _releaseEnergyMonitor = null;
     _publishedViewport = null;
     readerDiagnostics.dispose();
     _targetValidity.value++;
@@ -2136,6 +2149,7 @@ class ReaderState extends State<Reader>
 
   @override
   void didHaveMemoryPressure() {
+    _imageCachePolicy.reduceForMemoryPressure();
     PaintingBinding.instance.imageCache.clear();
     resourceBudget.memoryPressure();
   }

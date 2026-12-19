@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'cache_storage_snapshot.dart';
 import 'cache_scan.dart';
+import 'reading_activity.dart';
 import 'cover_cache_record.dart';
 import 'log.dart';
 
@@ -51,6 +52,7 @@ class CacheManager {
   /// Finish accepted operations before closing SQLite. No new work is accepted.
   Future<void> dispose() {
     _closing = true;
+    ReadingActivity.instance.removeListener(_readingChanged);
     return _disposal ??= _operations.then((_) {
       _db.dispose();
       // Do not reopen the singleton while accepted writes are still draining.
@@ -101,6 +103,7 @@ class CacheManager {
         );
       ''');
       _db = database;
+      ReadingActivity.instance.addListener(_readingChanged);
     } catch (_) {
       database.dispose();
       rethrow;
@@ -129,6 +132,15 @@ class CacheManager {
     } catch (error, stack) {
       // Preserve the size tracked by accepted writes when scanning fails.
       Log.error('Cache scan', error, stack);
+    }
+  }
+
+  void _readingChanged() {
+    if (!_closing && !ReadingActivity.instance.isReading) {
+      checkCache().catchError(
+        (Object error, StackTrace stack) =>
+            Log.error('Cache cleanup', error, stack),
+      );
     }
   }
 
@@ -219,7 +231,9 @@ class CacheManager {
       [key, dir.toString(), name, expires, group, raw ? 1 : 0],
     );
     _currentSize += data.length;
-    if (_currentSize > _limitSize) await _checkCache();
+    if (_currentSize > _limitSize && !ReadingActivity.instance.isReading) {
+      await _checkCache();
+    }
   }
 
   /// Find cache by key.
@@ -264,15 +278,17 @@ class CacheManager {
         return null;
       }
       // update time
-      var expires = now + 7 * 24 * 60 * 60 * 1000;
-      _db.execute(
-        '''
+      final renewed = now + 7 * 24 * 60 * 60 * 1000;
+      if (renewed - expires >= const Duration(hours: 1).inMilliseconds) {
+        _db.execute(
+          '''
         UPDATE cache
         SET expires = ?
         WHERE key = ?
       ''',
-        [expires, key],
-      );
+          [renewed, key],
+        );
+      }
       return file;
     } else {
       _db.execute(
@@ -292,6 +308,7 @@ class CacheManager {
   Future<void> checkCache() => _enqueue(_checkCache);
 
   Future<void> _checkCache() async {
+    if (ReadingActivity.instance.isReading) return;
     var res = _db.select(
       '''
         SELECT * FROM cache
