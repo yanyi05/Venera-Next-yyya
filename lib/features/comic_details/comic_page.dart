@@ -394,6 +394,8 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         child: Text(comic.title),
       ),
       actions: [
+        if (widget.sourceKey != 'local')
+          SourceVerificationButton(sourceKey: widget.sourceKey),
         IconButton(
           onPressed: _coverRefreshScope != null
               ? null

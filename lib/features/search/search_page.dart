@@ -240,8 +240,12 @@ class _SearchPageState extends State<SearchPage> {
         children: [
           AppSearchBar(
             controller: controller,
-            action: const DiscoveryManageButton(
-              section: DiscoverySection.search,
+            action: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SourceVerificationButton(),
+                DiscoveryManageButton(section: DiscoverySection.search),
+              ],
             ),
           ),
           Expanded(child: buildEmpty()),
@@ -260,7 +264,13 @@ class _SearchPageState extends State<SearchPage> {
         findSuggestions();
       },
       focusNode: focusNode,
-      action: const DiscoveryManageButton(section: DiscoverySection.search),
+      action: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SourceVerificationButton(),
+          DiscoveryManageButton(section: DiscoverySection.search),
+        ],
+      ),
     );
     if (suggestions.isNotEmpty) {
       yield buildSuggestions(context);

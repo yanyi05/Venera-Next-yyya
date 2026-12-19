@@ -25,6 +25,7 @@ class DiscoveryToolbar extends StatelessWidget {
     this.controller,
     this.verificationSourceKey,
     this.onVerificationReturned,
+    this.showSourceVerification = false,
   });
 
   final DiscoverySection section;
@@ -34,6 +35,7 @@ class DiscoveryToolbar extends StatelessWidget {
   final TabController? controller;
   final String? verificationSourceKey;
   final VoidCallback? onVerificationReturned;
+  final bool showSourceVerification;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -86,7 +88,9 @@ class DiscoveryToolbar extends StatelessWidget {
                         SourceVerificationButton(
                           sourceKey: verificationSourceKey,
                           onReturned: onVerificationReturned,
-                        ),
+                        )
+                      else if (showSourceVerification)
+                        const SourceVerificationButton(),
                       DiscoveryManageButton(section: section),
                       IconButton(
                         tooltip: 'Search'.tl,
