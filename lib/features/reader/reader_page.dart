@@ -16,6 +16,7 @@ import 'package:venera_next/components/message.dart';
 import 'package:venera_next/components/window_frame.dart';
 import 'package:venera_next/components/window_selection_task.dart';
 import 'package:venera_next/features/comic_source/comic_source.dart';
+import 'package:venera_next/features/bangumi/bangumi_service.dart';
 import 'package:venera_next/features/history/history.dart';
 import 'package:venera_next/features/local_comics/local_comics.dart';
 import 'package:venera_next/features/reader/gesture_host.dart';
@@ -1206,9 +1207,11 @@ class ReaderState extends State<Reader>
     if (!background) _freezeSession();
     final visits = Map<String, int>.of(_automaticChapterVisits);
     final completed = Set<String>.of(_automaticCompletedChapters);
+    final bangumiCompleted = Set<String>.of(_bangumiCompletedChapters);
     final automaticLibrary = LocalManager.current;
     final automaticType = type;
     final comicId = cid;
+    final sourceKey = type.sourceKey;
     final closing = _sessionClosing = _session.dispose();
     _exitFrame?.removeCloseStartListener(_holdWindowSession);
     _exitFrame?.removeCloseFailureListener(_resumeWindowSession);
@@ -1235,6 +1238,15 @@ class ReaderState extends State<Reader>
             } catch (error, stack) {
               Log.error('Automatic download reading', error, stack);
             }
+          }
+          if (bangumiCompleted.isNotEmpty) {
+            unawaited(
+              BangumiService.instance
+                  .completed(sourceKey, comicId, bangumiCompleted)
+                  .catchError((Object error, StackTrace stack) {
+                    Log.error('Bangumi progress', error, stack);
+                  }),
+            );
           }
           _releaseSessionHost?.call();
           _releaseSessionHost = null;
@@ -2341,6 +2353,7 @@ class ReaderState extends State<Reader>
 
   final _automaticChapterVisits = <String, int>{};
   final _automaticCompletedChapters = <String>{};
+  final _bangumiCompletedChapters = <String>{};
 
   void updateHistory() {
     // Initial layout and orientation can update the viewport before images
@@ -2363,6 +2376,7 @@ class ReaderState extends State<Reader>
       );
       if (images!.isNotEmpty && history!.page >= images!.length) {
         _automaticCompletedChapters.add(eid);
+        _bangumiCompletedChapters.add(eid);
       }
       _automaticChapterVisits[eid] = DateTime.now().millisecondsSinceEpoch;
       _session.scheduleProgress(write: _readerHistory.stageProgress());

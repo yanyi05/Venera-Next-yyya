@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:venera_next/features/bangumi/bangumi_page.dart';
 import 'package:venera_next/components/gesture.dart';
 import 'package:venera_next/foundation/context.dart';
 import 'package:venera_next/foundation/translations.dart';
@@ -42,6 +43,7 @@ class _SettingsPageState extends State<SettingsPage> {
     "About",
     "Debug",
     "Interface & Buttons",
+    "Bangumi",
   ];
 
   final icons = <IconData>[
@@ -55,6 +57,7 @@ class _SettingsPageState extends State<SettingsPage> {
     Icons.info,
     Icons.bug_report,
     Icons.dashboard_customize_outlined,
+    Icons.auto_stories_outlined,
   ];
 
   @override
@@ -274,6 +277,7 @@ class _SettingsPageState extends State<SettingsPage> {
       7 => const AboutSettings(),
       8 => const DebugPage(),
       9 => const InterfaceCustomizationSettings(),
+      10 => const BangumiPage(),
       _ => throw UnimplementedError(),
     };
   }
@@ -301,6 +305,7 @@ class _SettingsDetailPage extends StatelessWidget {
       7 => const AboutSettings(),
       8 => const DebugPage(),
       9 => const InterfaceCustomizationSettings(),
+      10 => const BangumiPage(),
       _ => throw UnimplementedError(),
     };
   }

@@ -232,6 +232,26 @@
     [
       "webdav_library",
       "comic_storage"
+    ],
+    [
+      "settings",
+      "bangumi"
+    ],
+    [
+      "comic_details",
+      "bangumi"
+    ],
+    [
+      "reader",
+      "bangumi"
+    ],
+    [
+      "bangumi",
+      "search"
+    ],
+    [
+      "bangumi",
+      "comic_source"
     ]
   ],
   "business_entrypoints": [
@@ -742,7 +762,9 @@
     "routing/windows_webview_environment.dart",
     "features/local_comics/local_download_cleanup_page.dart",
     "features/settings/cache_cleanup.dart",
-    "features/settings/smart_downloads.dart"
+    "features/settings/smart_downloads.dart",
+    "features/bangumi/bangumi_page.dart",
+    "features/bangumi/bangumi_comic.dart"
   ],
   "acyclic_business_files": [
     "foundation/app.dart",
@@ -1156,7 +1178,9 @@
     "features/local_comics/download_policy.dart",
     "features/local_comics/local_download_removal.dart",
     "features/local_comics/smart_download_policy.dart",
-    "foundation/smart_download_request.dart"
+    "foundation/smart_download_request.dart",
+    "features/bangumi/bangumi_client.dart",
+    "features/bangumi/bangumi_service.dart"
   ],
   "pending_review_files": []
 }
