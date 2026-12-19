@@ -735,35 +735,42 @@ abstract class ImageDownloader {
                   : Uint8List.fromList(response);
             }
 
-            // Preserve source bytes after transport decoding, before visual edits.
+            // Preserve source bytes only when visual edits actually modify them.
             scope?.check();
-            final hasVisualEdits =
-                configs['modifyImage'] != null || configs['cropBands'] != null;
-            if (hasVisualEdits) {
-              await CacheManager().writeComicCache(
-                '$cacheKey@original',
-                data,
-                sourceKey: sourceKey,
-                comicId: cid,
-                unmodified: true,
-              );
-            }
-            scope?.check();
+            final originalData = data;
+            var modifiedByEdit = false;
             if (configs['modifyImage'] != null) {
-              var newData = await modifyImageWithScript(
+              final newData = await modifyImageWithScriptIfChanged(
                 data,
                 configs['modifyImage'],
               );
-              data = newData;
+              if (newData != null) {
+                data = newData;
+                modifiedByEdit = true;
+              }
             }
 
             final bands = configs['cropBands'];
             if (bands != null) {
               final normalized = normalizeImageCropBands(bands);
-              data = await cropImageBannerBands(data, [
+              final cropped = await cropImageBannerBands(data, [
                 for (final b in normalized)
                   Rect.fromLTRB(0, b.top, 1, b.bottom),
               ]);
+              if (!identical(cropped, data)) {
+                data = cropped;
+                modifiedByEdit = true;
+              }
+            }
+            scope?.check();
+            if (modifiedByEdit) {
+              await CacheManager().writeComicCache(
+                '$cacheKey@original',
+                originalData,
+                sourceKey: sourceKey,
+                comicId: cid,
+                unmodified: true,
+              );
             }
             scope?.check();
             await CacheManager().writeComicCache(
@@ -771,7 +778,7 @@ abstract class ImageDownloader {
               data,
               sourceKey: sourceKey,
               comicId: cid,
-              unmodified: !hasVisualEdits,
+              unmodified: !modifiedByEdit,
             );
             scope?.check();
             yield ImageDownloadProgress(

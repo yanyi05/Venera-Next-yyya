@@ -98,6 +98,29 @@ void main() {
     expect(Log().toString(), contains('DATA_PROTECTED'));
     expect(Log().toString(), isNot(contains('private-')));
   });
+  test(
+    'image logging toggle skips traffic logs while keeping errors and timeouts',
+    () {
+      final options = RequestOptions(path: 'https://example.com/page.jpg');
+      final interceptor = MyLogInterceptor(logTraffic: false);
+      interceptor.onRequest(options, RequestInterceptorHandler());
+      interceptor.onResponse(
+        Response<dynamic>(requestOptions: options, statusCode: 200),
+        ResponseInterceptorHandler(),
+      );
+      expect(Log.logs, isEmpty);
+      expect(options.connectTimeout, const Duration(seconds: 15));
+      interceptor.onError(
+        DioException(
+          requestOptions: options,
+          message: 'token=private-error-token',
+        ),
+        _CapturedErrorHandler(),
+      );
+      expect(Log.logs, hasLength(1));
+      expect(Log.logs.single.content, isNot(contains('private-error-token')));
+    },
+  );
 }
 
 class _CapturedErrorHandler extends ErrorInterceptorHandler {

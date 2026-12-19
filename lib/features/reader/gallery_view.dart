@@ -112,6 +112,7 @@ class GalleryModeState extends State<ReaderGalleryView>
       data.comicId,
       data.chapterId,
       page,
+      enableResize: true,
       reloadRevision:
           data.imageRevisions['$key@${data.sourceKey}@${data.comicId}@${data.chapterId}'] ??
           data.imageRefreshRevision,

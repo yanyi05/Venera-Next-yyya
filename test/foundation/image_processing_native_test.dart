@@ -175,4 +175,24 @@ void main() {
     },
     skip: !Platform.isWindows,
   );
+
+  test(
+    'modifyImageWithScriptIfChanged skips PNG encoding when unchanged',
+    () async {
+      final bytes = Uint8List.fromList(input().encodePng());
+      final unchanged = await processing.modifyImageWithScriptIfChanged(
+        bytes,
+        'function modifyImage(image) { return image; }',
+      );
+      expect(unchanged, isNull);
+      final changed = await processing.modifyImageWithScriptIfChanged(
+        bytes,
+        'function modifyImage(image) { return image.copyAndRotate90(); }',
+      );
+      expect(changed, isNotNull);
+      final output = await processing.Image.decodeImage(changed!);
+      expect((output.width, output.height), (1, 2));
+    },
+    skip: !Platform.isWindows,
+  );
 }

@@ -439,6 +439,7 @@ jobs:
           IOS_VERSION="${IOS_VERSION%%-*}"
           echo "正在根据 ${APP_VERSION} 构建 iOS 包版本 ${IOS_VERSION}+${IOS_BUILD}"
           flutter build ios --release --no-codesign \
+            --split-debug-info=build/ios-symbols \
             --build-name "$IOS_VERSION" --build-number "$IOS_BUILD"
       - name: 校验 iOS 原生版本与应用更新渠道
         run: |
@@ -467,6 +468,13 @@ jobs:
           name: ios_build
           path: result/
           if-no-files-found: error
+          retention-days: 30
+      - name: 上传 iOS Dart 符号表
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios_symbols
+          path: build/ios-symbols/
+          if-no-files-found: warn
           retention-days: 30
       - name: 核验 IPA 内实际应用并生成来源回执
         run: >-

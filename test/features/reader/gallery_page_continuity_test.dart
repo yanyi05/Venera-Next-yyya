@@ -30,6 +30,7 @@ void main() {
           'continuity',
           'one',
           1,
+          enableResize: true,
         );
         final cache = PaintingBinding.instance.imageCache;
         expect(cache.statusForKey(target).keepAlive, isFalse);
@@ -128,6 +129,7 @@ void main() {
           'continuity',
           'one',
           1,
+          enableResize: true,
         );
         final cache = PaintingBinding.instance.imageCache;
         await fixture.decode(

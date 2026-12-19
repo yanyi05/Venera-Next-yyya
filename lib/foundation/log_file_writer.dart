@@ -86,7 +86,7 @@ class LogFileWriter {
         await file.writeAsBytes(
           builder.takeBytes(),
           mode: FileMode.append,
-          flush: true,
+          flush: false,
         );
       } catch (_) {
         for (final record in records.reversed) {

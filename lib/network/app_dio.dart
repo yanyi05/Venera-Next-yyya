@@ -22,6 +22,10 @@ export 'rhttp_stream_request.dart' show RHttpCleanupFailure, RHttpCleanupError;
 export 'package:dio/dio.dart';
 
 class MyLogInterceptor extends Interceptor {
+  MyLogInterceptor({this.logTraffic = true});
+
+  final bool logTraffic;
+
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
     Log.error(
@@ -100,6 +104,10 @@ class MyLogInterceptor extends Interceptor {
     Response<dynamic> response,
     ResponseInterceptorHandler handler,
   ) {
+    if (!logTraffic) {
+      handler.next(response);
+      return;
+    }
     var headers = response.headers.map.map(
       (key, value) => MapEntry(
         key.toLowerCase(),
@@ -129,22 +137,24 @@ class MyLogInterceptor extends Interceptor {
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
-    const String dataMask = "****** DATA_PROTECTED ******";
-    final extraMask = options.extra['maskHeadersInLog'];
-    final headers = redactLogHeaders(
-      options.headers,
-      additionallyMasked: extraMask is Iterable
-          ? extraMask.whereType<String>()
-          : extraMask is String
-          ? extraMask.split(RegExp(r'[,\s]+'))
-          : const [],
-    );
-    Log.info(
-      "Network",
-      "${options.method} ${options.uri}\n"
-          "headers:\n$headers\n"
-          "data:\n${options.extra["maskDataInLog"] == true ? dataMask : formatLogBody(options.data)}",
-    );
+    if (logTraffic) {
+      const String dataMask = "****** DATA_PROTECTED ******";
+      final extraMask = options.extra['maskHeadersInLog'];
+      final headers = redactLogHeaders(
+        options.headers,
+        additionallyMasked: extraMask is Iterable
+            ? extraMask.whereType<String>()
+            : extraMask is String
+            ? extraMask.split(RegExp(r'[,\s]+'))
+            : const [],
+      );
+      Log.info(
+        "Network",
+        "${options.method} ${options.uri}\n"
+            "headers:\n$headers\n"
+            "data:\n${options.extra["maskDataInLog"] == true ? dataMask : formatLogBody(options.data)}",
+      );
+    }
     options.connectTimeout = const Duration(seconds: 15);
     options.receiveTimeout = const Duration(seconds: 15);
     options.sendTimeout = const Duration(seconds: 15);
@@ -169,7 +179,7 @@ class AppDio with DioMixin {
         CookieManagerSql.dynamic(() => SingleInstanceCookieJar.instance),
       );
       interceptors.add(CloudflareInterceptor());
-      interceptors.add(MyLogInterceptor());
+      interceptors.add(MyLogInterceptor(logTraffic: !allowImageHttp3Fallback));
       interceptors.add(cache);
     }
   }

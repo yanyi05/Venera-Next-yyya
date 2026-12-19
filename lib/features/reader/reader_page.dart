@@ -220,7 +220,7 @@ class ReaderState extends State<Reader>
             : page > 0
             ? page
             : 1,
-        enableResize: !mode.isGallery,
+        enableResize: true,
         reloadRevision: revision,
         bannerCropRevision: ReaderImageBannerCrops.revision(address),
         skipBannerCrop: ReaderImageMasks.read(address).isNotEmpty,

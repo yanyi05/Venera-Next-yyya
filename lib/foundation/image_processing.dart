@@ -262,6 +262,7 @@ class Color {
 
 class _ImageScriptBridge {
   var images = <int, Image>{};
+  bool mutated = false;
 
   int _key = 0;
 
@@ -321,6 +322,7 @@ class _ImageScriptBridge {
           var image2 = images[key2];
           if (image2 == null) return null;
           image.fillImageAt(x, y, image2);
+          mutated = true;
           return null;
         case 'fillImageRangeAt':
           var key = message['key'];
@@ -336,6 +338,7 @@ class _ImageScriptBridge {
           var width = message['width'];
           var height = message['height'];
           image.fillImageRangeAt(x, y, image2, srcX, srcY, width, height);
+          mutated = true;
           return null;
         case 'getWidth':
           var key = message['key'];
@@ -379,6 +382,26 @@ Future<Uint8List> modifyImageWithScript(Uint8List data, String script) async {
     final initJs = await rootBundle.loadString('assets/init.js');
     return Isolate.run(
       () => runImageScript(image, script, initializationScript: initJs),
+    );
+  });
+}
+
+/// Returns null when the script returns the original unmodified image,
+/// allowing callers to avoid redundant PNG re-encoding and double disk writes.
+Future<Uint8List?> modifyImageWithScriptIfChanged(
+  Uint8List data,
+  String script,
+) async {
+  return _activeImageScriptSlots.run(() async {
+    final image = await Image.decodeImage(data);
+    final initJs = await rootBundle.loadString('assets/init.js');
+    return Isolate.run(
+      () => _runImageScript(
+        image,
+        script,
+        initializationScript: initJs,
+        skipEncodeIfUnmodified: true,
+      ),
     );
   });
 }
@@ -441,6 +464,21 @@ Future<Uint8List> runImageScript(
   required String initializationScript,
   FlutterQjs Function()? createEngine,
   Uint8List Function(Image)? encodeImage,
+}) async => (await _runImageScript(
+  image,
+  script,
+  initializationScript: initializationScript,
+  createEngine: createEngine,
+  encodeImage: encodeImage,
+))!;
+
+Future<Uint8List?> _runImageScript(
+  Image image,
+  String script, {
+  required String initializationScript,
+  FlutterQjs Function()? createEngine,
+  Uint8List Function(Image)? encodeImage,
+  bool skipEncodeIfUnmodified = false,
 }) async {
   FlutterQjs? engine;
   Future<void>? dispatch;
@@ -479,9 +517,13 @@ Future<Uint8List> runImageScript(
     if (modified == null) {
       throw StateError('modifyImage must return an Image synchronously');
     }
-    result = encodeImage == null
-        ? modified.encodePng()
-        : Uint8List.fromList(encodeImage(modified));
+    if (skipEncodeIfUnmodified && resultKey == key && !bridge.mutated) {
+      result = null;
+    } else {
+      result = encodeImage == null
+          ? modified.encodePng()
+          : Uint8List.fromList(encodeImage(modified));
+    }
   } catch (error, stack) {
     // JavaScript may throw a graph containing native references as well.
     values.add(error);
@@ -530,7 +572,7 @@ Future<Uint8List> runImageScript(
     bridge.images.clear();
   }
   _throwImageProcessingFailure(failure, failureStack, cleanup);
-  return result!;
+  return result;
 }
 
 class _AsyncSemaphore {
