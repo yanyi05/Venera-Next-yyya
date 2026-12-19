@@ -494,7 +494,7 @@ class ContinuousModeState extends State<ReaderContinuousView>
     )..addListener(onScroll);
     widget.onViewportChanged(this, true);
     _initSegments();
-    itemPositionsListener.itemPositions.addListener(_schedulePositionUpdate);
+    itemPositionsListener.itemPositions.addListener(onPositionChanged);
     _photoPositionSubscription = photoViewController.outputStateStream.listen(
       (_) => _schedulePositionUpdate(),
     );
@@ -557,7 +557,7 @@ class ContinuousModeState extends State<ReaderContinuousView>
     _releaseWaterfallLoading?.call(notify: false);
     unawaited(_waterfall.dispose());
     unawaited(_imageDownloads.dispose());
-    itemPositionsListener.itemPositions.removeListener(_schedulePositionUpdate);
+    itemPositionsListener.itemPositions.removeListener(onPositionChanged);
     unawaited(_photoPositionSubscription?.cancel());
     photoViewController.dispose();
     super.dispose();

@@ -35,6 +35,9 @@ class CacheManager {
   int get currentSize => _currentSize;
   int _directoryIndex = 0;
   int _limitSize = 2 * 1024 * 1024 * 1024;
+  int _readGeneration = 0;
+  final _lastRead = <String, int>{};
+  final _snapshotRead = Expando<int>();
 
   Future<T> _enqueue<T>(Future<T> Function() operation) {
     if (_closing) return Future.error(StateError('CacheManager is closing'));
@@ -54,6 +57,7 @@ class CacheManager {
     _closing = true;
     ReadingActivity.instance.removeListener(_readingChanged);
     return _disposal ??= _operations.then((_) {
+      _lastRead.clear();
       _db.dispose();
       // Do not reopen the singleton while accepted writes are still draining.
       if (identical(instance, this)) instance = null;
@@ -279,6 +283,7 @@ class CacheManager {
       }
       // update time
       final renewed = now + 7 * 24 * 60 * 60 * 1000;
+      _lastRead[key] = ++_readGeneration;
       if (renewed - expires >= const Duration(hours: 1).inMilliseconds) {
         _db.execute(
           '''
@@ -464,6 +469,7 @@ class CacheManager {
     ''',
       [key],
     );
+    _lastRead.remove(key);
     _currentSize -= fileSize;
   }
 
@@ -488,7 +494,9 @@ class CacheManager {
         ),
       );
     }
-    return CacheStorageSnapshot(entries);
+    final snapshot = CacheStorageSnapshot(entries);
+    _snapshotRead[snapshot] = _readGeneration;
+    return snapshot;
   });
 
   /// Only delete the version shown in the confirmation, never a newer cache write.
@@ -500,9 +508,13 @@ class CacheManager {
     final selected = List.of(
       snapshot.eligible(Set.of(groups), keepSince: keepSince),
     );
+    final takenAt = _snapshotRead[snapshot];
     return _enqueue(() async {
       var released = 0;
       for (final entry in selected) {
+        if (takenAt != null && (_lastRead[entry.key] ?? 0) > takenAt) {
+          continue;
+        }
         final current = _db.select('SELECT * FROM cache WHERE key = ?', [
           entry.key,
         ]);
@@ -558,6 +570,7 @@ class CacheManager {
     Directory(_cachePath).createSync(recursive: true);
     _db.execute('DELETE FROM cache');
     _db.execute('DELETE FROM cover_validation;');
+    _lastRead.clear();
     _currentSize = 0;
   }
 }

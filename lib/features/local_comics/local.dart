@@ -744,14 +744,16 @@ class LocalManager with ChangeNotifier implements DownloadTaskStorage {
     _storageAccess.check();
     task.prepareManualResume();
     _downloadQueue.resume(task);
-    unawaited(
-      saveCurrentDownloadingTasks().catchError((
-        Object error,
-        StackTrace stack,
-      ) {
-        Log.error('Download resume', error, stack);
-      }),
-    );
+    if (_downloadSnapshotPath != null) {
+      unawaited(
+        saveCurrentDownloadingTasks().catchError((
+          Object error,
+          StackTrace stack,
+        ) {
+          Log.error('Download resume', error, stack);
+        }),
+      );
+    }
   }
 
   Future<void> pauseDownload(
@@ -762,7 +764,9 @@ class LocalManager with ChangeNotifier implements DownloadTaskStorage {
       task,
       automaticPolicy: automaticPolicy,
     );
-    await saveCurrentDownloadingTasks();
+    if (_downloadSnapshotPath != null) {
+      await saveCurrentDownloadingTasks();
+    }
     await stopped;
   }
 
@@ -840,7 +844,7 @@ class LocalManager with ChangeNotifier implements DownloadTaskStorage {
 
   void addTask(DownloadTask task) {
     _storageAccess.check();
-    if (!task.isAutomatic) {
+    if (!task.isAutomatic && _database != null) {
       LocalComicStorageGuard.instance.write(
         () => _repository.protectAutomatic(
           task.id,

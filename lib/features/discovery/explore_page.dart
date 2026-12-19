@@ -257,7 +257,6 @@ class _SingleExplorePageState extends AutomaticGlobalState<_SingleExplorePage>
   String comicSourceKey = '';
   ComicSource? _source;
   ComicSourceManager? _sources;
-  PageStorageBucket _storage = PageStorageBucket();
 
   bool _wantKeepAlive = true;
 
@@ -290,7 +289,6 @@ class _SingleExplorePageState extends AutomaticGlobalState<_SingleExplorePage>
     _data = page;
     comicSourceKey = source?.key ?? '';
     refreshHandler = reloadHandler = null;
-    _storage = PageStorageBucket();
     _data?.changeListenable?.addListener(onDataChanged);
     return true;
   }
@@ -343,7 +341,7 @@ class _SingleExplorePageState extends AutomaticGlobalState<_SingleExplorePage>
     if (_data == null) {
       return Center(child: Text('漫画源已移除，请重新选择发现栏目'));
     }
-    return PageStorage(bucket: _storage, child: _buildCurrentPage());
+    return _buildCurrentPage();
   }
 
   Widget _buildCurrentPage() {
