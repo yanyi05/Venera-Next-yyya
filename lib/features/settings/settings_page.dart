@@ -8,6 +8,7 @@ import 'package:venera_next/features/settings/about.dart';
 import 'package:venera_next/features/settings/appearance.dart';
 import 'package:venera_next/features/settings/local_favorites.dart';
 import 'package:venera_next/features/settings/debug.dart';
+import 'package:venera_next/features/settings/interface_customization.dart';
 import 'package:venera_next/features/settings/network.dart';
 import 'package:venera_next/features/settings/explore_settings.dart';
 import 'package:venera_next/features/settings/app.dart';
@@ -40,6 +41,7 @@ class _SettingsPageState extends State<SettingsPage> {
     "Network",
     "About",
     "Debug",
+    "Interface & Buttons",
   ];
 
   final icons = <IconData>[
@@ -52,6 +54,7 @@ class _SettingsPageState extends State<SettingsPage> {
     Icons.public,
     Icons.info,
     Icons.bug_report,
+    Icons.dashboard_customize_outlined,
   ];
 
   @override
@@ -270,6 +273,7 @@ class _SettingsPageState extends State<SettingsPage> {
       6 => const NetworkSettings(),
       7 => const AboutSettings(),
       8 => const DebugPage(),
+      9 => const InterfaceCustomizationSettings(),
       _ => throw UnimplementedError(),
     };
   }
@@ -296,6 +300,7 @@ class _SettingsDetailPage extends StatelessWidget {
       6 => const NetworkSettings(),
       7 => const AboutSettings(),
       8 => const DebugPage(),
+      9 => const InterfaceCustomizationSettings(),
       _ => throw UnimplementedError(),
     };
   }

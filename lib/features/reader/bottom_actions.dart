@@ -42,9 +42,12 @@ List<Widget> buildReaderBottomActions(
   VoidCallback? onImageText,
   VoidCallback? onEditImageMask,
   VoidCallback? onRevalidateImage,
+  VoidCallback? onVerifySourceCookie,
+  List<String>? actionOrder,
+  Set<String> hiddenActions = const {},
 }) {
-  return [
-    Semantics(
+  final actions = <String, Widget>{
+    'collect': Semantics(
       toggled: switch (imageFavoriteStatus) {
         ReaderImageFavoriteStatus.collected => true,
         ReaderImageFavoriteStatus.uncollected => false,
@@ -96,7 +99,7 @@ List<Widget> buildReaderBottomActions(
       ),
     ),
     if (onFullscreen != null)
-      Tooltip(
+      'fullscreen': Tooltip(
         message: "${"Full Screen".tl}(F12)",
         child: IconButton(
           icon: const Icon(Icons.fullscreen),
@@ -104,13 +107,13 @@ List<Widget> buildReaderBottomActions(
         ),
       ),
     if (onKeyboardShortcuts != null)
-      IconButton(
+      'shortcuts': IconButton(
         tooltip: 'Keyboard shortcuts'.tl,
         icon: const Icon(Icons.keyboard_outlined),
         onPressed: onKeyboardShortcuts,
       ),
     if (onRotate != null)
-      Tooltip(
+      'rotate': Tooltip(
         message: "Screen Rotation".tl,
         child: IconButton(
           icon: Icon(switch (orientation) {
@@ -121,7 +124,7 @@ List<Widget> buildReaderBottomActions(
           onPressed: onRotate,
         ),
       ),
-    Tooltip(
+    'brightness': Tooltip(
       message: 'Reader brightness'.tl,
       child: IconButton(
         icon: Icon(brightnessEnabled ? Icons.brightness_4 : Icons.brightness_6),
@@ -129,7 +132,7 @@ List<Widget> buildReaderBottomActions(
         onPressed: onBrightness,
       ),
     ),
-    Tooltip(
+    'automatic': Tooltip(
       message: automaticReading.tooltip,
       child: IconButton(
         icon: Icon(
@@ -144,7 +147,7 @@ List<Widget> buildReaderBottomActions(
       ),
     ),
     if (onChapters != null)
-      Tooltip(
+      'chapters': Tooltip(
         message: "Chapters".tl,
         child: IconButton(
           icon: const Icon(Icons.library_books),
@@ -152,13 +155,13 @@ List<Widget> buildReaderBottomActions(
         ),
       ),
     if (onCropImage != null)
-      IconButton(
+      'borderCrop': IconButton(
         tooltip: '白边裁剪',
         icon: const Icon(Icons.crop),
         onPressed: onCropImage,
       ),
     if (onEditImageBannerCrop != null)
-      Tooltip(
+      'crop': Tooltip(
         message: '移除图片横向区域',
         child: IconButton(
           constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
@@ -167,13 +170,13 @@ List<Widget> buildReaderBottomActions(
         ),
       ),
     if (onImageText != null)
-      IconButton(
+      'text': IconButton(
         tooltip: '识别文字与翻译',
         icon: const Icon(Icons.document_scanner_outlined),
         onPressed: onImageText,
       ),
     if (onEditImageMask != null)
-      Tooltip(
+      'mask': Tooltip(
         message: 'Mask image area'.tl,
         child: IconButton(
           icon: const Icon(Icons.crop_free),
@@ -181,14 +184,22 @@ List<Widget> buildReaderBottomActions(
         ),
       ),
     if (onRevalidateImage != null)
-      Tooltip(
+      'reload': Tooltip(
         message: 'Reload image from source'.tl,
         child: IconButton(
           icon: const Icon(Icons.refresh),
           onPressed: onRevalidateImage,
         ),
       ),
-    Tooltip(
+    if (onVerifySourceCookie != null)
+      'verify': Tooltip(
+        message: 'Website verification'.tl,
+        child: IconButton(
+          icon: const Icon(Icons.language),
+          onPressed: onVerifySourceCookie,
+        ),
+      ),
+    'save': Tooltip(
       message: "Save Image".tl,
       child: Semantics(
         customSemanticsActions: {
@@ -203,7 +214,7 @@ List<Widget> buildReaderBottomActions(
         ),
       ),
     ),
-    Tooltip(
+    'share': Tooltip(
       message: App.isHarmonyOS
           ? 'System sharing is not available on HarmonyOS. Save the image to Files instead.'
                 .tl
@@ -213,6 +224,15 @@ List<Widget> buildReaderBottomActions(
         onPressed: App.isHarmonyOS ? null : onShare,
       ),
     ),
+  };
+  // An active automatic-reader control remains available so it can be stopped.
+  final order = {...?actionOrder, ...actions.keys};
+  return [
+    for (final id in order)
+      if (actions.containsKey(id) &&
+          (!hiddenActions.contains(id) ||
+              (id == 'automatic' && automaticReading.active)))
+        actions[id]!,
   ];
 }
 

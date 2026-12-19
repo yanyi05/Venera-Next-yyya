@@ -21,6 +21,7 @@ const appDataDeviceOnlyFields = {
   'windowsWindowHotkey',
   'tvLowMemoryMode',
   'readerImageSaveDirectory',
+  'interfaceCustomization',
 };
 
 const appDataOptionalArchiveFields = {'backupWebdav', 'backupWebdavPath'};

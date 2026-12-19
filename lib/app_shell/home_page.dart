@@ -15,6 +15,7 @@ import 'package:venera_next/features/sync/sync.dart';
 import 'package:venera_next/foundation/appdata.dart';
 import 'package:venera_next/foundation/consts.dart';
 import 'package:venera_next/foundation/context.dart';
+import 'package:venera_next/foundation/interface_customization.dart';
 import 'package:venera_next/foundation/translations.dart';
 import 'package:venera_next/foundation/widget_utils.dart';
 
@@ -26,16 +27,49 @@ class HomePage extends StatelessWidget {
     listenable: appdata.settings,
     builder: (context, _) {
       final layout = HomeLayout.read();
+      final custom = InterfaceCustomization.read(
+        appdata.settings[InterfaceCustomization.storageKey],
+      );
+      final showSync = !custom.hiddenHome.contains('sync');
+      final syncIndex = custom.homeOrder.indexOf('sync');
+      final syncBeforeModule = syncIndex > 0
+          ? custom.homeOrder[syncIndex - 1]
+          : null;
       final sponsorButton = TextButton.icon(
         icon: const Icon(Icons.favorite_border),
         label: Text('Sponsor the project'.tl),
         onPressed: () => context.to(() => const SponsorsPage()),
       );
+      var syncPlaced = false;
+      final moduleSlivers = <Widget>[];
+      for (final module in layout.order) {
+        if (!layout.hidden.contains(module)) {
+          moduleSlivers.add(
+            KeyedSubtree(
+              key: ValueKey(module.id),
+              child: _buildSummary(context, module),
+            ),
+          );
+        }
+        if (showSync &&
+            !syncPlaced &&
+            syncBeforeModule != null &&
+            InterfaceCustomization.homeModuleIds[syncBeforeModule] ==
+                module.id) {
+          moduleSlivers.add(
+            const KeyedSubtree(
+              key: ValueKey('sync'),
+              child: SyncStatusSummary(),
+            ),
+          );
+          syncPlaced = true;
+        }
+      }
       final view = SmoothCustomScrollView(
         slivers: [
           SliverPadding(padding: EdgeInsets.only(top: context.padding.top)),
           const SearchEntry(),
-          const SyncStatusSummary(),
+          if (showSync && syncIndex == 0) const SyncStatusSummary(),
           if (layout.showLayoutShortcut)
             SliverToBoxAdapter(
               child: OverflowBar(
@@ -51,12 +85,12 @@ class HomePage extends StatelessWidget {
                 ],
               ).paddingHorizontal(8),
             ),
-          for (final module in layout.order)
-            if (!layout.hidden.contains(module))
-              KeyedSubtree(
-                key: ValueKey(module.id),
-                child: _buildSummary(context, module),
-              ),
+          ...moduleSlivers,
+          if (showSync && syncIndex > 0 && !syncPlaced)
+            const KeyedSubtree(
+              key: ValueKey('sync'),
+              child: SyncStatusSummary(),
+            ),
           if (!layout.showLayoutShortcut)
             SliverToBoxAdapter(
               child: Padding(

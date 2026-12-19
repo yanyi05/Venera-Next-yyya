@@ -459,6 +459,12 @@ class ReaderState extends State<Reader>
         preferences.enableDoubleTapToZoom == settings.enableDoubleTapToZoom &&
         preferences.enableTapToTurnPages == settings.enableTapToTurnPages &&
         preferences.reverseTapToTurnPages == settings.reverseTapToTurnPages &&
+        preferences.read(ReaderPreferences.tapCenterWidth) ==
+            settings.read(ReaderPreferences.tapCenterWidth) &&
+        preferences.read(ReaderPreferences.leadingTapAction) ==
+            settings.read(ReaderPreferences.leadingTapAction) &&
+        preferences.read(ReaderPreferences.trailingTapAction) ==
+            settings.read(ReaderPreferences.trailingTapAction) &&
         preferences.longPressAction == settings.longPressAction;
     bool current() => targetCurrent() && (route?.isCurrent ?? true);
     void turn(bool forward) {

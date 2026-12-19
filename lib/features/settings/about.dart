@@ -149,7 +149,15 @@ class _AboutSettingsState extends State<AboutSettings> {
             ),
           ).toSliver(),
         ListTile(
+          title: const Text('GitHub (yyya)'),
+          trailing: const Icon(Icons.open_in_new),
+          onTap: () {
+            launchUrlString(ApplicationDistribution.repositoryUrl);
+          },
+        ).toSliver(),
+        ListTile(
           title: const Text("Github"),
+          subtitle: const Text('CyrilPeng/venera-next'),
           trailing: const Icon(Icons.open_in_new),
           onTap: () {
             launchUrlString("https://github.com/CyrilPeng/venera-next");

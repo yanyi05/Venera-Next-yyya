@@ -6,6 +6,7 @@ import 'package:venera_next/features/settings/settings.dart';
 import 'package:venera_next/foundation/appdata.dart';
 import 'package:venera_next/foundation/application_preferences.dart';
 import 'package:venera_next/foundation/global_preference_store.dart';
+import 'package:venera_next/foundation/interface_customization.dart';
 import 'package:venera_next/foundation/translations.dart';
 
 import '../components/navigation_bar.dart';
@@ -64,40 +65,55 @@ class _MainPageState extends State<MainPage> {
   ];
 
   var index = 0;
+  late final _navigationOrder = InterfaceCustomization.read(
+    appdata.settings[InterfaceCustomization.storageKey],
+  ).navigationOrder;
+  int _pageId(int position) => InterfaceCustomization.navigationDefaults
+      .indexOf(_navigationOrder[position]);
 
   @override
   Widget build(BuildContext context) {
+    final entries = <PaneItemEntry>[
+      PaneItemEntry(
+        logicalIndex: 0,
+        label: 'Home'.tl,
+        icon: Icons.home_outlined,
+        activeIcon: Icons.home,
+      ),
+      PaneItemEntry(
+        logicalIndex: 1,
+        label: 'Favorites'.tl,
+        icon: Icons.local_activity_outlined,
+        activeIcon: Icons.local_activity,
+      ),
+      PaneItemEntry(
+        logicalIndex: 2,
+        label: 'Explore'.tl,
+        icon: Icons.explore_outlined,
+        activeIcon: Icons.explore,
+      ),
+      PaneItemEntry(
+        logicalIndex: 3,
+        label: 'Categories'.tl,
+        icon: Icons.category_outlined,
+        activeIcon: Icons.category,
+      ),
+    ];
     return NaviPane(
-      initialPage: index,
+      initialPage: _navigationOrder.indexOf(
+        InterfaceCustomization.navigationDefaults[index],
+      ),
       observer: _observer,
       navigatorKey: _navigatorKey!,
       additionalObservers: widget.additionalObservers,
       pageOwnsAppBar: index != 0,
       paneItems: [
-        PaneItemEntry(
-          label: 'Home'.tl,
-          icon: Icons.home_outlined,
-          activeIcon: Icons.home,
-        ),
-        PaneItemEntry(
-          label: 'Favorites'.tl,
-          icon: Icons.local_activity_outlined,
-          activeIcon: Icons.local_activity,
-        ),
-        PaneItemEntry(
-          label: 'Explore'.tl,
-          icon: Icons.explore_outlined,
-          activeIcon: Icons.explore,
-        ),
-        PaneItemEntry(
-          label: 'Categories'.tl,
-          icon: Icons.category_outlined,
-          activeIcon: Icons.category,
-        ),
+        for (final id in _navigationOrder)
+          entries[InterfaceCustomization.navigationDefaults.indexOf(id)],
       ],
       onPageChanged: (i) {
         setState(() {
-          index = i;
+          index = _pageId(i);
         });
       },
       paneActions: [
@@ -117,8 +133,8 @@ class _MainPageState extends State<MainPage> {
           },
         ),
       ],
-      pageBuilder: (index) {
-        return _pages[index];
+      pageBuilder: (position) {
+        return _pages[_pageId(position)];
       },
     );
   }

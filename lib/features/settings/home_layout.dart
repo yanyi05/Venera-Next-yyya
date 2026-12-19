@@ -7,6 +7,7 @@ import 'package:venera_next/foundation/app.dart';
 import 'package:venera_next/foundation/appdata.dart';
 import 'package:venera_next/foundation/application_preferences.dart';
 import 'package:venera_next/foundation/global_preference_store.dart';
+import 'package:venera_next/foundation/interface_customization.dart';
 import 'package:venera_next/foundation/translations.dart';
 
 enum HomeModule {
@@ -35,8 +36,33 @@ class HomeLayout {
 
   factory HomeLayout.read() {
     final store = GlobalPreferenceStore(appdata.settings);
-    final hidden = store.read(HomePreferences.hiddenModules).toSet();
     final byId = {for (final module in HomeModule.values) module.id: module};
+    final explicitOrder = store.read(HomePreferences.moduleOrder);
+    final explicitHidden = store.read(HomePreferences.hiddenModules);
+    if (explicitOrder.isEmpty &&
+        explicitHidden.isEmpty &&
+        appdata.settings[InterfaceCustomization.storageKey] is Map) {
+      final custom = InterfaceCustomization.read(
+        appdata.settings[InterfaceCustomization.storageKey],
+      );
+      final mappedOrder = <HomeModule>{
+        for (final key in custom.homeOrder)
+          if (InterfaceCustomization.homeModuleIds[key] case final id?)
+            ?byId[id],
+        ...HomeModule.values,
+      };
+      final mappedHidden = <HomeModule>{
+        for (final key in custom.hiddenHome)
+          if (InterfaceCustomization.homeModuleIds[key] case final id?)
+            ?byId[id],
+      };
+      return HomeLayout._(
+        mappedOrder.toList(),
+        mappedHidden,
+        showLayoutShortcut: store.read(HomePreferences.showLayoutShortcut),
+      );
+    }
+    final hidden = store.read(HomePreferences.hiddenModules).toSet();
     // Existing users keep the old order. New modules appear at the end.
     final order = <HomeModule>{
       for (final id in store.read(HomePreferences.moduleOrder)) ?byId[id],
@@ -77,6 +103,26 @@ class HomeLayout {
         if (hidden.contains(item)) item.id,
     ]);
     store.write(HomePreferences.showLayoutShortcut, showLayoutShortcut);
+    final existing = InterfaceCustomization.read(
+      settings[InterfaceCustomization.storageKey],
+    );
+    final keyByModuleId = {
+      for (final entry in InterfaceCustomization.homeModuleIds.entries)
+        entry.value: entry.key,
+    };
+    final moduleKeys = [for (final item in order) keyByModuleId[item.id]!];
+    final syncIndex = existing.homeOrder.indexOf('sync');
+    final nextHomeOrder = [...moduleKeys];
+    nextHomeOrder.insert(syncIndex.clamp(0, nextHomeOrder.length), 'sync');
+    final nextHiddenHome = {
+      if (existing.hiddenHome.contains('sync')) 'sync',
+      for (final item in hidden) keyByModuleId[item.id]!,
+    };
+    settings[InterfaceCustomization.storageKey] = InterfaceCustomization.read({
+      ...existing.toJson(),
+      'homeOrder': nextHomeOrder,
+      'hiddenHome': nextHiddenHome.toList(),
+    }).toJson();
   });
 }
 

@@ -54,7 +54,9 @@ import 'package:venera_next/foundation/log.dart';
 import 'package:venera_next/foundation/reader_settings.dart' as preferences;
 import 'package:venera_next/foundation/reader_menu_lock.dart';
 import 'package:venera_next/foundation/translations.dart';
+import 'package:venera_next/foundation/appdata.dart';
 import 'package:venera_next/foundation/app_locale.dart';
+import 'package:venera_next/foundation/interface_customization.dart';
 import 'package:venera_next/routing/settings.dart';
 
 class ReaderScaffold extends StatefulWidget {
@@ -482,10 +484,17 @@ class ReaderScaffoldState extends State<ReaderScaffold> {
 
   Widget buildTop() {
     final showComments = shouldShowChapterComments();
+    final customization = InterfaceCustomization.read(
+      appdata.settings[InterfaceCustomization.storageKey],
+    );
+    final showVerify =
+        widget.data.sourceKey != 'local' &&
+        !customization.hiddenToolbar.contains('verify');
     final inputs = (
       widget.data.title,
       widget.data.chapterTitle,
       widget.data.sourceKey,
+      showVerify,
       showComments,
       widget.imageWork,
       widget.onDiagnostics != null,
@@ -498,7 +507,7 @@ class ReaderScaffoldState extends State<ReaderScaffold> {
       chapterTitle: widget.data.chapterTitle,
       onBack: () => unawaited(widget.onExit()),
       actions: [
-        if (widget.data.sourceKey != 'local')
+        if (showVerify)
           SourceVerificationButton(sourceKey: widget.data.sourceKey),
         if (widget.onDiagnostics != null &&
             widget.imageWork.diagnostics != null)
@@ -804,6 +813,11 @@ class ReaderScaffoldState extends State<ReaderScaffold> {
         _brightnessSettings.readerBrightnessEnabled;
     final showShortcuts =
         widget.onFullscreen != null && !TvNavigation.enabledOf(context);
+    final customization = InterfaceCustomization.read(
+      appdata.settings[InterfaceCustomization.storageKey],
+    );
+    final toolbarKey =
+        '${customization.toolbarOrder.join(',')}|${customization.hiddenToolbar.join(',')}';
     final actionInputs = (
       work,
       Theme.of(context),
@@ -823,11 +837,14 @@ class ReaderScaffoldState extends State<ReaderScaffold> {
       _readingText,
       _refreshingImage,
       widget.revalidateImage != null,
+      toolbarKey,
     );
     if (_bottomActions == null || _bottomActionInputs != actionInputs) {
       _bottomActionInputs = actionInputs;
       _bottomActions = buildReaderBottomActions(
         context,
+        actionOrder: customization.toolbarOrder,
+        hiddenActions: customization.hiddenToolbar,
         imageFavoriteStatus: _favorites.status,
         imageCollecting: _favorites.collecting,
         onCollect: _favorites.canCollect ? addImageFavorite : null,
